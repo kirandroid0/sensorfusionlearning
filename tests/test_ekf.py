@@ -28,6 +28,7 @@ import stage08_3_baseline_filter as real_filter
 import stage08_4_parked_heading as parked_stage
 import stage08_5_gps_quality as quality_stage
 import stage08_6_datasheet_noise as noise_stage
+import stage08_7_slope as slope_stage
 
 
 class SharedMath(unittest.TestCase):
@@ -158,6 +159,47 @@ class DatasheetNoise(unittest.TestCase):
             self.assertAlmostEqual(np.sqrt(P[3, 3]) / (noise.gyro * ekf.DT), 1.0)
             self.assertAlmostEqual(
                 np.sqrt(P[5, 5] / ekf.DT) / noise.gyro_bias_walk, 1.0)
+
+
+class SlopeFromImu(unittest.TestCase):
+    """Ten seconds parked, then a climb or a bend, with biased gyroscopes."""
+
+    BIAS = np.radians([0.3, -1.2, 0.15])
+
+    def drive(self, rates, accel_at_rest, acceleration=0.0):
+        """Gravity estimate for 10 s parked and 10 s at the given turn rates."""
+        accel = np.tile(np.asarray(accel_at_rest, dtype=float), (2000, 1))
+        accel[1000:, 0] += acceleration
+        gyro = np.tile(self.BIAS, (2000, 1))
+        gyro[1000:] += rates
+        parked = np.arange(2000) < 1000
+        return slope_stage.gravity_in_car(accel, gyro, parked)
+
+    def test_climb(self):
+        # Axes are forward, left, up, so the nose rises about minus y.
+        gravity = self.drive([0.0, -np.radians(0.5), 0.0], [0.0, 0.0, 9.8],
+                             acceleration=2.0)
+        angle = np.radians(5.0)
+        np.testing.assert_allclose(
+            gravity[-1], [9.8 * np.sin(angle), 0.0, 9.8 * np.cos(angle)], atol=1e-3)
+
+    def test_turning_round_on_a_slope(self):
+        """Facing uphill and turning 180 degrees must end facing downhill."""
+        tilt = np.radians(4.0)
+        up = np.array([np.sin(tilt), 0.0, np.cos(tilt)])
+        gravity = self.drive([0.0, 0.0, np.radians(18.0)], 9.8 * up)
+        # The turn is about the car's own up axis, so only x and y change.
+        np.testing.assert_allclose(
+            gravity[-1], [-9.8 * up[0], 0.0, 9.8 * up[2]], atol=5e-3)
+
+    def test_uses_past_samples_only(self):
+        rng = np.random.default_rng(2)
+        accel = rng.normal([0.2, 0.0, 9.8], 0.05, (600, 3))
+        gyro = rng.normal(0.0, 0.01, (600, 3))
+        parked = np.arange(600) < 300
+        np.testing.assert_array_equal(
+            slope_stage.gravity_in_car(accel, gyro, parked)[:400],
+            slope_stage.gravity_in_car(accel[:400], gyro[:400], parked[:400]))
 
 
 class ParkedCar(unittest.TestCase):
@@ -332,6 +374,11 @@ class RealData(unittest.TestCase):
         row = parked_stage.check_detector("nagoya/run3")
         self.assertGreater(row["parked_time_found"], 0.8)
         self.assertLess(row["moving_time_called_parked"], 0.002)
+
+    def test_slope_estimate(self):
+        """It must remove most of the gravity from the forward axis."""
+        row, _ = slope_stage.check_slope("nagoya/run3")
+        self.assertLess(row["slope_from_imu_95"], 0.4 * row["uncorrected_95"])
 
     def test_filter_inputs_line_up(self):
         """Motion integrated from the IMU must follow the reference."""

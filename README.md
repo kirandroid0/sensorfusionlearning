@@ -59,6 +59,7 @@ tests/                  quick checks of the math and the filter
 | 8.4 | Detect stops from the IMU and hold heading and speed while parked |
 | 8.5 | Give each GPS fix its own error size, from its satellite quality |
 | 8.6 | Replace the simulated IMU noise with the real sensor's datasheet values |
+| 8.7 | Estimate the slope from the IMU and remove gravity from the accelerometer |
 
 Stage 7.3 reads the datasets written by 7.2. The other 7.3.x scripts simulate
 their own data. 7.3.3 takes 2 to 7 minutes and 7.3.4 and 7.4 up to 5 minutes; the rest
@@ -221,6 +222,28 @@ it was read. Averages over all six drives:
   simulated noise had been hiding this.
 - **The filter is overconfident.** With datasheet values the true position is
   inside its 95% bound less than half of the time, even on a level road.
+
+Stage 8.7 estimates the slope from the IMU alone. Every stop shows the direction
+of gravity and the gyroscope biases; while driving, the gyroscopes turn that
+direction with the car. This cuts 95% of the forward acceleration errors from
+below 0.41 to 0.86 m/s² to below 0.10 to 0.15 m/s², as good as using the reference
+slope. Averages over all six drives, as median / 95% position error:
+
+| Slope from | Datasheet noise | Standard | Adaptive | Robust |
+| --- | --- | --- | --- | --- |
+| none | both sensors | 6.67 / 56.8 m | 1409 / 2159 m | 2.91 / 26.8 m |
+| none | gyroscope only | 2.32 / 20.0 m | 97.7 / 905 m | 2.18 / 20.5 m |
+| IMU | both sensors | 4.46 / 40.6 m | 410 / 621 m | 2.66 / 20.9 m |
+| IMU | both, plus slope drift | 2.90 / 18.1 m | 172 / 402 m | 2.48 / 20.0 m |
+| IMU | gyroscope only | 2.19 / 19.4 m | 1.99 / 117 m | 2.06 / 18.6 m |
+| reference | both sensors | 2.11 / 14.7 m | 2.03 / 12.9 m | 2.00 / 15.7 m |
+
+- **The correction helps with every choice of noise**, averaged over the drives.
+- **The full datasheet noise is still too optimistic.** The small errors left in
+  the slope last for many seconds, which the filter does not expect. The best
+  practical choice keeps the large simulated noise for the accelerometer.
+- **With that choice adaptive mode works on five of the six drives.** It still
+  gets lost on Tokyo 1.
 
 ## Limitations
 
