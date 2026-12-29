@@ -1,22 +1,25 @@
 """
 SENSOR FUSION LEARNING
-STAGE 7.2.2: UNIFIED VEHICLE + IMU + GPS SENSOR SIMULATION
+STAGE 7.2: UNIFIED VEHICLE + IMU + GPS SENSOR SIMULATION
 
 Integrates:
 - stage07_1_vehiclesim.py: vehicle ground truth at 100 Hz
 - stage07_2_1_imu_model.py: planar IMU at 100 Hz
 - GPS model: position at 1 Hz, with Gaussian noise and injected outliers
 
-Run this file from the project directory:
-    python stage07_2_sensor_simulation.py
-
-Outputs are written to stage07_2_data/.
+Running this file writes one example dataset per manoeuvre to
+data/generated/stage07/. The Monte Carlo stages call build_sensor_dataset()
+directly and never touch those files.
 """
 
+import sys
 from pathlib import Path
-import numpy as np
-import matplotlib.pyplot as plt
 
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "common"))
+
+from paths import STAGE07_DATA
 import stage07_1_vehiclesim as vehicle
 from stage07_2_1_imu_model import generate_imu_data, validate_imu_data
 
@@ -25,7 +28,7 @@ from stage07_2_1_imu_model import generate_imu_data, validate_imu_data
 GPS_RATE = 1.0
 GPS_POSITION_STD = 2.0  # metres
 
-OUTLIER_TIMES = (12.0, 30.0, 45.0)
+# Injected position errors in metres, keyed by time in seconds.
 OUTLIER_OFFSETS = {
     12.0: np.array([25.0, -20.0]),
     30.0: np.array([-30.0, 25.0]),
@@ -33,8 +36,8 @@ OUTLIER_OFFSETS = {
 }
 
 BASE_SEED = 75
-MANOEUVRES = ("straight", "constant_turn", "s_curve", "lane_change")
-OUTPUT_DIR = Path("stage07_2_data")
+MANOEUVRES = vehicle.MANOEUVRES
+OUTPUT_DIR = STAGE07_DATA
 
 
 def generate_gps_data(time, x_true, y_true, seed=42):
@@ -99,7 +102,7 @@ def validate_vehicle_data(data):
         raise ValueError(
             f"Expected native 100 Hz vehicle truth (dt=0.01 s), "
             f"but received dt approximately {measured_dt:.5f} s. "
-            "Use the Stage 7.1.3 100 Hz vehicle simulator."
+            "Use the 100 Hz simulator from Stage 7.1."
         )
     for key in required[1:]:
         values = np.asarray(data[key], dtype=float)
@@ -130,7 +133,7 @@ def build_sensor_dataset(manoeuvre, seed):
         time=truth["time"],
         x_true=truth["x"],
         y_true=truth["y"],
-        seed=seed + 1000,
+        seed=seed + 1000,  # Keeps GPS noise independent of IMU noise.
     )
 
     return {"truth": truth, "imu": imu, "gps": gps}
@@ -196,10 +199,10 @@ def validate_dataset(manoeuvre, dataset):
     assert np.allclose(np.diff(gps["time"]), 1.0, atol=1e-8)
     assert np.all(np.isfinite(gps["x"]))
     assert np.all(np.isfinite(gps["y"]))
-    assert int(np.sum(gps["outlier"])) == len(OUTLIER_TIMES)
+    assert int(np.sum(gps["outlier"])) == len(OUTLIER_OFFSETS)
     assert np.allclose(
         gps["time"][gps["outlier"]],
-        np.asarray(OUTLIER_TIMES),
+        list(OUTLIER_OFFSETS),
         atol=1e-8,
     )
 
@@ -214,6 +217,9 @@ def validate_dataset(manoeuvre, dataset):
 
 def plot_dataset(manoeuvre, dataset):
     """Plot trajectory and sensor measurements for a quick visual check."""
+    # Imported here so that filter runs do not pay for loading matplotlib.
+    import matplotlib.pyplot as plt
+
     truth, imu, gps = dataset["truth"], dataset["imu"], dataset["gps"]
 
     fig, axes = plt.subplots(2, 2, figsize=(13, 9))
@@ -258,10 +264,11 @@ def plot_dataset(manoeuvre, dataset):
     axes[1, 1].legend()
 
     plt.tight_layout()
-    plt.show()
 
 
-if __name__ == "__main__":
+def main():
+    import matplotlib.pyplot as plt
+
     for index, manoeuvre in enumerate(MANOEUVRES):
         seed = BASE_SEED + index
         dataset = build_sensor_dataset(manoeuvre, seed)
@@ -269,4 +276,9 @@ if __name__ == "__main__":
         save_dataset(manoeuvre, dataset)
         plot_dataset(manoeuvre, dataset)
 
-    print(f"\nAll manoeuvres completed. Files saved in: {OUTPUT_DIR.resolve()}")
+    print(f"\nAll manoeuvres completed. Files saved in: {OUTPUT_DIR}")
+    plt.show()
+
+
+if __name__ == "__main__":
+    main()

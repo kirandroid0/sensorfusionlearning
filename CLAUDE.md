@@ -1,0 +1,4 @@
+- Use `common/ekf_core.py` for stages 1 to 3; later stages use `common/ekf_van_loan.py`.
+- When comparing filters, give both the same generated data for each seed.
+- Treat the Stage 6.1 gate values as initial; Stage 6.2 validates the tuned ones.
+- For a real IMU, derive process noise from the datasheet noise densities.

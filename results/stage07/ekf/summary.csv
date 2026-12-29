@@ -1,0 +1,13 @@
+manoeuvre,mode,position_rmse,fixes_accepted,fixes_held,fixes_rejected
+straight,standard,5.763180,60,0,0
+straight,adaptive,2.095724,57,0,3
+straight,robust,2.095724,57,0,3
+constant_turn,standard,5.242382,60,0,0
+constant_turn,adaptive,2.096750,57,0,3
+constant_turn,robust,2.096750,57,0,3
+s_curve,standard,5.731665,60,0,0
+s_curve,adaptive,2.368536,57,0,3
+s_curve,robust,2.368536,57,0,3
+lane_change,standard,5.639424,60,0,0
+lane_change,adaptive,2.345827,57,0,3
+lane_change,robust,2.345827,57,0,3

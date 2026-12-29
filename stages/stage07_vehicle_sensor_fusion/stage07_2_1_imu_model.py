@@ -74,28 +74,19 @@ def generate_imu_data(
     if not all(np.all(np.isfinite(a)) for a in (time, ax_true, ay_true, gyro_true)):
         raise ValueError("Inputs contain non-finite values.")
 
-    dt_values = np.diff(time)
-    if np.any(dt_values <= 0):
+    dt = np.diff(time)
+    if np.any(dt <= 0):
         raise ValueError("Timestamps must be strictly increasing.")
 
     rng = np.random.default_rng(seed)
     n = len(time)
 
-    bias_ax = np.empty(n)
-    bias_ay = np.empty(n)
-    bias_gz = np.empty(n)
-
-    bias_ax[0] = INITIAL_ACCEL_X_BIAS
-    bias_ay[0] = INITIAL_ACCEL_Y_BIAS
-    bias_gz[0] = INITIAL_GYRO_BIAS
-
-    # Random-walk bias evolution. Each step scales with sqrt(dt).
-    for k in range(1, n):
-        dt = time[k] - time[k - 1]
-        scale = np.sqrt(dt)
-        bias_ax[k] = bias_ax[k - 1] + ACCEL_BIAS_RW_STD * scale * rng.standard_normal()
-        bias_ay[k] = bias_ay[k - 1] + ACCEL_BIAS_RW_STD * scale * rng.standard_normal()
-        bias_gz[k] = bias_gz[k - 1] + GYRO_BIAS_RW_STD * scale * rng.standard_normal()
+    # Bias random walk: start value plus a running sum of steps. The variance
+    # must grow in proportion to time, so each step scales with sqrt(dt).
+    start = [INITIAL_ACCEL_X_BIAS, INITIAL_ACCEL_Y_BIAS, INITIAL_GYRO_BIAS]
+    step_std = np.array([ACCEL_BIAS_RW_STD, ACCEL_BIAS_RW_STD, GYRO_BIAS_RW_STD])
+    steps = step_std * np.sqrt(dt)[:, None] * rng.standard_normal((n - 1, 3))
+    bias_ax, bias_ay, bias_gz = np.cumsum(np.vstack([start, steps]), axis=0).T
 
     noise_ax = rng.normal(0.0, ACCEL_NOISE_STD, n)
     noise_ay = rng.normal(0.0, ACCEL_NOISE_STD, n)

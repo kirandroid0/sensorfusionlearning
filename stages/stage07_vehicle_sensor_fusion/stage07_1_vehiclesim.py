@@ -1,320 +1,156 @@
+"""
+SENSOR FUSION LEARNING
+STAGE 7.1: PHYSICALLY CONSTRAINED VEHICLE SIMULATOR
+
+Kinematic bicycle model at 100 Hz for 60 s:
+    dx/dt = v cos(heading),  dy/dt = v sin(heading)
+    dv/dt = a,               dheading/dt = v / L * tan(steering)
+
+Steering angle, steering rate, acceleration and lateral acceleration are all
+limited, so every manoeuvre is one a real car could drive.
+"""
+
+from functools import lru_cache
 
 import numpy as np
-import matplotlib.pyplot as plt
 
-# ============================================================
-# SENSOR FUSION LEARNING
-# STAGE 7.1.2: PHYSICALLY CONSTRAINED VEHICLE SIMULATOR
-# ============================================================
-
-# -------------------- PARAMETERS ----------------------------
+# -------------------- PARAMETERS --------------------
 
 DT = 0.01
 DURATION = 60.0
 N = int(round(DURATION / DT)) + 1
-
 TIME = np.arange(N) * DT
 
-VEHICLE_RATE = 1.0 / DT
-
-WHEELBASE = 2.7
-INITIAL_SPEED = 5.0
+WHEELBASE = 2.7       # m
+INITIAL_SPEED = 5.0   # m/s
 
 MAX_STEERING = np.radians(25.0)
-MAX_STEERING_RATE = np.radians(5.0)
-
+MAX_STEERING_RATE = np.radians(5.0)  # per second
 MAX_ACCELERATION = 2.0
 MAX_BRAKING = -3.0
-
 MAX_LATERAL_ACCELERATION = 3.0
 
-# -------------------- SMOOTH TRANSITION ----------------------
+MANOEUVRES = ("straight", "constant_turn", "s_curve", "lane_change")
 
-def smoothstep(t, start, end):
 
-    if t <= start:
-        return 0.0
+# -------------------- COMMAND PROFILES --------------------
 
-    if t >= end:
-        return 1.0
-
-    u = (t - start) / (end - start)
-
-    return 3.0 * u**2 - 2.0 * u**3
+def clamp(value, low, high):
+    """Scalar clip; much faster than np.clip inside the time loop."""
+    return min(max(value, low), high)
 
 
 def smooth_transition(t, start, end, initial, final):
+    """Cubic ease from initial to final with zero slope at both ends."""
+    u = clamp((t - start) / (end - start), 0.0, 1.0)
+    return initial + (final - initial) * (3.0 * u**2 - 2.0 * u**3)
 
-    s = smoothstep(t, start, end)
-
-    return initial + (final - initial) * s
-
-
-# -------------------- ACCELERATION PROFILE -------------------
 
 def acceleration_profile(t):
-
+    """Speed up until 10 s, cruise, brake from 15 s to 22 s, cruise."""
     if t < 2:
         return smooth_transition(t, 0, 2, 0.0, 1.5)
-
-    elif t < 8:
+    if t < 8:
         return 1.5
-
-    elif t < 10:
-        return smooth_transition(t, 8, 10, 1.5, 0.0)
-
-    elif t < 15:
-        return 0.0
-
-    elif t < 17:
-        return smooth_transition(t, 15, 17, 0.0, -2.0)
-
-    elif t < 20:
-        return -2.0
-
-    elif t < 22:
-        return smooth_transition(t, 20, 22, -2.0, 0.0)
-
-    return 0.0
-
-
-# -------------------- DESIRED HEADING ------------------------
-
-def desired_heading(t, manoeuvre):
-
-    if manoeuvre != "lane_change":
-        return 0.0
-
     if t < 10:
+        return smooth_transition(t, 8, 10, 1.5, 0.0)
+    if t < 15:
         return 0.0
-
-    elif t < 12:
-        return smooth_transition(
-            t, 10, 12, 0.0, np.radians(5.0)
-        )
-
-    elif t < 15:
-        return np.radians(5.0)
-
-    elif t < 18:
-        return smooth_transition(
-            t, 15, 18, np.radians(5.0), 0.0
-        )
-
+    if t < 17:
+        return smooth_transition(t, 15, 17, 0.0, -2.0)
+    if t < 20:
+        return -2.0
+    if t < 22:
+        return smooth_transition(t, 20, 22, -2.0, 0.0)
     return 0.0
 
 
-# -------------------- DESIRED YAW RATE -----------------------
+def lane_change_heading(t):
+    """Steer 5 degrees towards the next lane, hold, then straighten."""
+    if t < 15:
+        return smooth_transition(t, 10, 12, 0.0, np.radians(5.0))
+    return smooth_transition(t, 15, 18, np.radians(5.0), 0.0)
+
+
+def s_curve_yaw_rate(t):
+    """Left bend, then a mirrored right bend, then straight."""
+    if t < 20:
+        return smooth_transition(t, 10, 13, 0.0, 0.12)
+    if t < 33:
+        return smooth_transition(t, 20, 26, 0.12, -0.12)
+    return smooth_transition(t, 33, 36, -0.12, 0.0)
+
 
 def desired_yaw_rate(t, manoeuvre, heading, velocity):
-
     if manoeuvre == "straight":
         return 0.0
-
     if manoeuvre == "constant_turn":
-        return 2.5 / max(velocity, 0.1)
-
+        return 2.5 / max(velocity, 0.1)  # Holds 2.5 m/s^2 lateral acceleration.
     if manoeuvre == "s_curve":
-
-        if t < 10:
-            return 0.0
-
-        elif t < 13:
-            return smooth_transition(t, 10, 13, 0.0, 0.12)
-
-        elif t < 20:
-            return 0.12
-
-        elif t < 26:
-            return smooth_transition(t, 20, 26, 0.12, -0.12)
-
-        elif t < 33:
-            return -0.12
-
-        elif t < 36:
-            return smooth_transition(t, 33, 36, -0.12, 0.0)
-
-        return 0.0
-
+        return s_curve_yaw_rate(t)
     if manoeuvre == "lane_change":
-
-        target_heading = desired_heading(t, manoeuvre)
-
-        heading_error = target_heading - heading
-
-        # Heading feedback controller
-        Kp = 1.5
-
-        return Kp * heading_error
-
+        return 1.5 * (lane_change_heading(t) - heading)  # Proportional control.
     raise ValueError(f"Unknown manoeuvre: {manoeuvre}")
 
 
-# -------------------- VEHICLE SIMULATOR ----------------------
+# -------------------- VEHICLE SIMULATOR --------------------
 
+@lru_cache(maxsize=None)
 def simulate_vehicle(manoeuvre):
+    """
+    Ground truth for one manoeuvre.
 
-    x = np.zeros(N)
-    y = np.zeros(N)
-
-    velocity = np.zeros(N)
-    heading = np.zeros(N)
-
-    acceleration = np.zeros(N)
-    steering = np.zeros(N)
-    yaw_rate = np.zeros(N)
-
-    lateral_acceleration = np.zeros(N)
-
+    It has no random part, so it is computed once and reused by every seed.
+    The arrays are read-only because all callers share them.
+    """
+    x, y, velocity, heading = np.zeros((4, N))
+    acceleration, steering, yaw_rate, lateral_acceleration = np.zeros((4, N))
     velocity[0] = INITIAL_SPEED
-
-    # Persistent steering actuator state
-    previous_delta = 0.0
+    delta = 0.0  # Current steering angle, limited in how fast it can move.
+    max_delta_change = MAX_STEERING_RATE * DT
 
     for k in range(N - 1):
+        t = TIME[k] + DT / 2  # Midpoint of the step.
 
-        t = TIME[k] + DT / 2
-
-        # ----------------------------------------------------
-        # 1. LONGITUDINAL MOTION
-        # ----------------------------------------------------
-
-        a = acceleration_profile(t)
-
-        a = np.clip(
-            a,
-            MAX_BRAKING,
-            MAX_ACCELERATION
-        )
-
-        v_next = max(
-            0.0,
-            velocity[k] + a * DT
-        )
-
+        # Longitudinal motion.
+        a = clamp(acceleration_profile(t), MAX_BRAKING, MAX_ACCELERATION)
+        v_next = max(0.0, velocity[k] + a * DT)
         v_mid = (velocity[k] + v_next) / 2
+        v_safe = max(v_mid, 0.1)  # Avoids dividing by zero at standstill.
 
-        # ----------------------------------------------------
-        # 2. DESIRED YAW RATE
-        # ----------------------------------------------------
-
-        omega_desired = desired_yaw_rate(
-            t,
-            manoeuvre,
-            heading[k],
-            v_mid
+        # Wanted yaw rate, limited by grip, converted to a steering angle.
+        max_yaw_rate = MAX_LATERAL_ACCELERATION / v_safe
+        omega_target = clamp(
+            desired_yaw_rate(t, manoeuvre, heading[k], v_mid),
+            -max_yaw_rate, max_yaw_rate,
+        )
+        delta_target = clamp(
+            np.arctan(WHEELBASE * omega_target / v_safe),
+            -MAX_STEERING, MAX_STEERING,
+        )
+        delta = delta + clamp(
+            delta_target - delta, -max_delta_change, max_delta_change
         )
 
-        # ----------------------------------------------------
-        # 3. LATERAL ACCELERATION LIMIT
-        # ----------------------------------------------------
+        # What the car actually does with that steering angle.
+        omega = (v_mid / WHEELBASE) * np.tan(delta)
+        theta_mid = heading[k] + omega * DT / 2
 
-        maximum_yaw_rate = (
-            MAX_LATERAL_ACCELERATION / max(v_mid, 0.1)
-        )
-
-        omega_target = np.clip(
-            omega_desired,
-            -maximum_yaw_rate,
-            maximum_yaw_rate
-        )
-
-        # ----------------------------------------------------
-        # 4. YAW RATE TO STEERING ANGLE
-        # ----------------------------------------------------
-
-        delta_target = np.arctan(
-            WHEELBASE * omega_target / max(v_mid, 0.1)
-        )
-
-        delta_target = np.clip(
-            delta_target,
-            -MAX_STEERING,
-            MAX_STEERING
-        )
-
-        # ----------------------------------------------------
-        # 5. STEERING ACTUATOR RATE LIMIT
-        # ----------------------------------------------------
-
-        maximum_delta_change = (
-            MAX_STEERING_RATE * DT
-        )
-
-        delta_change = np.clip(
-            delta_target - previous_delta,
-            -maximum_delta_change,
-            maximum_delta_change
-        )
-
-        delta = previous_delta + delta_change
-
-        # Update persistent actuator state
-        previous_delta = delta
-
-        # ----------------------------------------------------
-        # 6. ACTUAL VEHICLE YAW RATE
-        # ----------------------------------------------------
-
-        omega = (
-            v_mid / WHEELBASE
-        ) * np.tan(delta)
-
-        ay = v_mid * omega
-
-        # ----------------------------------------------------
-        # 7. MIDPOINT POSITION INTEGRATION
-        # ----------------------------------------------------
-
-        theta_mid = (
-            heading[k] + omega * DT / 2
-        )
-
-        x[k + 1] = (
-            x[k] + v_mid * np.cos(theta_mid) * DT
-        )
-
-        y[k + 1] = (
-            y[k] + v_mid * np.sin(theta_mid) * DT
-        )
-
-        # ----------------------------------------------------
-        # 8. UPDATE VEHICLE STATE
-        # ----------------------------------------------------
-
+        x[k + 1] = x[k] + v_mid * np.cos(theta_mid) * DT
+        y[k + 1] = y[k] + v_mid * np.sin(theta_mid) * DT
         velocity[k + 1] = v_next
+        heading[k + 1] = heading[k] + omega * DT
 
-        heading[k + 1] = (
-            heading[k] + omega * DT
-        )
-
-        # ----------------------------------------------------
-        # 9. STORE SIGNALS
-        # ----------------------------------------------------
-
+        # Signals at index k apply over the step from k to k + 1.
         acceleration[k] = a
         steering[k] = delta
         yaw_rate[k] = omega
-        lateral_acceleration[k] = ay
+        lateral_acceleration[k] = v_mid * omega
 
-    # Final sample
-    acceleration[-1] = acceleration[-2]
-    steering[-1] = steering[-2]
-    yaw_rate[-1] = yaw_rate[-2]
-    lateral_acceleration[-1] = lateral_acceleration[-2]
+    for signal in (acceleration, steering, yaw_rate, lateral_acceleration):
+        signal[-1] = signal[-2]
 
-    steering_rate = np.gradient(
-        steering,
-        DT
-    )
-
-    assert len(TIME) == 6001
-    assert np.isclose(TIME[0], 0.0)
-    assert np.isclose(TIME[-1], 60.0)
-    assert np.allclose(np.diff(TIME), 0.01)
-
-
-    return {
+    data = {
         "time": TIME,
         "x": x,
         "y": y,
@@ -322,197 +158,78 @@ def simulate_vehicle(manoeuvre):
         "heading": heading,
         "acceleration": acceleration,
         "steering": steering,
-        "steering_rate": steering_rate,
+        "steering_rate": np.gradient(steering, DT),
         "yaw_rate": yaw_rate,
-        "lateral_acceleration": lateral_acceleration
+        "lateral_acceleration": lateral_acceleration,
     }
+    for values in data.values():
+        values.flags.writeable = False
+    return data
 
 
-# -------------------- VALIDATION -----------------------------
+# -------------------- VALIDATION --------------------
 
 def validate(data, manoeuvre):
-
-    max_steering = np.max(
-        np.abs(data["steering"])
-    )
-
-    max_steering_rate = np.max(
-        np.abs(data["steering_rate"])
-    )
-
-    max_lateral_acceleration = np.max(
-        np.abs(data["lateral_acceleration"])
-    )
-
-    final_heading = np.degrees(
-        data["heading"][-1]
-    )
+    """Print the extremes and check every physical limit."""
+    peak = {key: np.max(np.abs(values)) for key, values in data.items()}
+    final_heading = np.degrees(data["heading"][-1])
 
     print(f"\n========== {manoeuvre.upper()} ==========")
+    print(f"Maximum speed: {peak['velocity']:.2f} m/s")
+    print(f"Maximum steering: {np.degrees(peak['steering']):.2f} degrees")
+    print(f"Maximum steering rate: "
+          f"{np.degrees(peak['steering_rate']):.2f} degrees/s")
+    print(f"Maximum yaw rate: {peak['yaw_rate']:.3f} rad/s")
+    print(f"Maximum lateral acceleration: "
+          f"{peak['lateral_acceleration']:.2f} m/s²")
+    print(f"Final heading: {final_heading:.2f} degrees")
 
-    print(
-        f"Maximum speed: "
-        f"{np.max(data['velocity']):.2f} m/s"
-    )
-
-    print(
-        f"Maximum steering: "
-        f"{np.degrees(max_steering):.2f} degrees"
-    )
-
-    print(
-        f"Maximum steering rate: "
-        f"{np.degrees(max_steering_rate):.2f} degrees/s"
-    )
-
-    print(
-        f"Maximum yaw rate: "
-        f"{np.max(np.abs(data['yaw_rate'])):.3f} rad/s"
-    )
-
-    print(
-        f"Maximum lateral acceleration: "
-        f"{max_lateral_acceleration:.2f} m/s²"
-    )
-
-    print(
-        f"Final heading: "
-        f"{final_heading:.2f} degrees"
-    )
-
-    # Numerical validity
-    assert np.all(np.isfinite(data["x"]))
-    assert np.all(np.isfinite(data["y"]))
-    assert np.all(np.isfinite(data["velocity"]))
-    assert np.all(np.isfinite(data["heading"]))
-
-    # Physical constraints
+    assert all(np.all(np.isfinite(values)) for values in data.values())
     assert np.all(data["velocity"] >= 0)
-
-    assert max_steering <= MAX_STEERING + 1e-9
-
-    assert max_steering_rate <= MAX_STEERING_RATE + 1e-6
-
-    assert max_lateral_acceleration <= MAX_LATERAL_ACCELERATION + 1e-6
-
+    assert peak["steering"] <= MAX_STEERING + 1e-9
+    assert peak["steering_rate"] <= MAX_STEERING_RATE + 1e-6
+    assert peak["lateral_acceleration"] <= MAX_LATERAL_ACCELERATION + 1e-6
     if manoeuvre == "lane_change":
-
-        assert abs(final_heading) < 0.5, (
-            "Lane-change final heading exceeds tolerance."
-        )
-
+        assert abs(final_heading) < 0.5, "Car should end parallel to the road."
     print("Validation: PASSED")
 
 
-# -------------------- PLOTTING -------------------------------
+# -------------------- PLOTTING --------------------
 
 def plot_vehicle(data, manoeuvre):
+    # Imported here so that filter runs do not pay for loading matplotlib.
+    import matplotlib.pyplot as plt
 
-    fig, axes = plt.subplots(
-        4, 2,
-        figsize=(15, 16)
-    )
+    fig, axes = plt.subplots(4, 2, figsize=(15, 16), layout="constrained")
+    fig.suptitle(f"Stage 7.1: {manoeuvre.replace('_', ' ').title()}")
 
-    fig.suptitle(
-        f"Stage 7.1.2: {manoeuvre.replace('_', ' ').title()}",
-        fontsize=15
-    )
-
-    axes[0, 0].plot(
-        data["x"],
-        data["y"]
-    )
-
-    axes[0, 0].set_title("Vehicle Trajectory")
-    axes[0, 0].set_xlabel("X position (m)")
-    axes[0, 0].set_ylabel("Y position (m)")
+    axes[0, 0].plot(data["x"], data["y"])
+    axes[0, 0].set(title="Trajectory", xlabel="X (m)", ylabel="Y (m)")
     axes[0, 0].axis("equal")
-    axes[0, 0].grid(True)
+    for ax, (key, title, unit, scale) in zip(axes.flat[1:], (
+        ("velocity", "Velocity", "m/s", 1.0),
+        ("acceleration", "Longitudinal acceleration", "m/s²", 1.0),
+        ("steering", "Steering angle", "degrees", np.degrees(1.0)),
+        ("yaw_rate", "Yaw rate", "rad/s", 1.0),
+        ("lateral_acceleration", "Lateral acceleration", "m/s²", 1.0),
+        ("steering_rate", "Steering rate", "degrees/s", np.degrees(1.0)),
+        ("heading", "Heading", "degrees", np.degrees(1.0)),
+    )):
+        ax.plot(data["time"], data[key] * scale)
+        ax.set(title=title, xlabel="Time (s)", ylabel=unit)
+    for ax in axes.flat:
+        ax.grid(True)
 
-    axes[0, 1].plot(
-        data["time"],
-        data["velocity"]
-    )
 
-    axes[0, 1].set_title("Velocity")
-    axes[0, 1].set_ylabel("m/s")
-    axes[0, 1].grid(True)
+def main():
+    import matplotlib.pyplot as plt
 
-    axes[1, 0].plot(
-        data["time"],
-        data["acceleration"]
-    )
-
-    axes[1, 0].set_title("Longitudinal Acceleration")
-    axes[1, 0].set_ylabel("m/s²")
-    axes[1, 0].grid(True)
-
-    axes[1, 1].plot(
-        data["time"],
-        np.degrees(data["steering"])
-    )
-
-    axes[1, 1].set_title("Steering Angle")
-    axes[1, 1].set_ylabel("Degrees")
-    axes[1, 1].grid(True)
-
-    axes[2, 0].plot(
-        data["time"],
-        data["yaw_rate"]
-    )
-
-    axes[2, 0].set_title("Yaw Rate")
-    axes[2, 0].set_ylabel("rad/s")
-    axes[2, 0].grid(True)
-
-    axes[2, 1].plot(
-        data["time"],
-        data["lateral_acceleration"]
-    )
-
-    axes[2, 1].set_title("Lateral Acceleration")
-    axes[2, 1].set_ylabel("m/s²")
-    axes[2, 1].grid(True)
-
-    axes[3, 0].plot(
-        data["time"],
-        np.degrees(data["steering_rate"])
-    )
-
-    axes[3, 0].set_title("Steering Rate")
-    axes[3, 0].set_ylabel("Degrees/s")
-    axes[3, 0].set_xlabel("Time (s)")
-    axes[3, 0].grid(True)
-
-    axes[3, 1].plot(
-        data["time"],
-        np.degrees(data["heading"])
-    )
-
-    axes[3, 1].set_title("Vehicle Heading")
-    axes[3, 1].set_ylabel("Degrees")
-    axes[3, 1].set_xlabel("Time (s)")
-    axes[3, 1].grid(True)
-
-    plt.tight_layout()
+    for manoeuvre in MANOEUVRES:
+        data = simulate_vehicle(manoeuvre)
+        validate(data, manoeuvre)
+        plot_vehicle(data, manoeuvre)
     plt.show()
 
 
-# -------------------- MAIN -----------------------------------
-
 if __name__ == "__main__":
-
-    manoeuvres = [
-        "straight",
-        "constant_turn",
-        "s_curve",
-        "lane_change"
-    ]
-
-    for manoeuvre in manoeuvres:
-
-        data = simulate_vehicle(manoeuvre)
-
-        validate(data, manoeuvre)
-
-        plot_vehicle(data, manoeuvre)
+    main()

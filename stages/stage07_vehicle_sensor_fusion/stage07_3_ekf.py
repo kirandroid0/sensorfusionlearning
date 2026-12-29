@@ -1,0 +1,396 @@
+"""
+SENSOR FUSION LEARNING
+STAGE 7.3: ASYNCHRONOUS IMU-GPS EKF
+
+State: [x, y, v, heading, accel_bias, gyro_bias]
+The IMU drives a prediction at 100 Hz; GPS corrects it at 1 Hz.
+
+Three modes, differing only in how they treat a GPS fix. NIS is the squared
+innovation normalised by its predicted covariance (chi-square, 2 DOF):
+
+- standard: accept everything.
+- adaptive: accept if NIS <= 11.83, reject if NIS >= 25, and in between accept
+  with inflated measurement noise. Gates come from Stage 6.
+- robust: adaptive, plus two protections found necessary in Stage 7.3.3.
+  1. Fix confirmation. After an outage the predicted uncertainty is so large
+     that even a 39 m outlier can pass the NIS gate. While one fix alone could
+     move the filter that far, a fix must agree with the one before it.
+  2. Lockout reset. A filter that is confidently wrong rejects every good fix.
+     After several rejections in a row it restarts from the recent GPS track.
+
+Running this file compares the modes on the Stage 7.2 example datasets and
+writes results/stage07/ekf/.
+"""
+
+import sys
+from math import cos, sin
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "common"))
+
+from ekf_math import (
+    IDENTITY, STATE_SIZE, gps_correction, innovation_statistics, wrap_angle,
+)
+from paths import RESULTS, STAGE07_DATA
+
+# -------------------- CONFIGURATION --------------------
+
+MODES = ("standard", "adaptive", "robust")
+MANOEUVRES = ("straight", "constant_turn", "s_curve", "lane_change")
+OUTPUT_DIR = RESULTS / "stage07" / "ekf"
+
+DT = 0.01
+GPS_STD = 2.0
+ACCEL_NOISE_STD = 0.15
+GYRO_NOISE_STD = 0.01
+ACCEL_BIAS_RW_STD = 0.025
+GYRO_BIAS_RW_STD = 0.0025
+R_GPS = np.diag([GPS_STD**2, GPS_STD**2])
+
+INITIAL_SPEED = 5.0
+INITIAL_VARIANCES = (4.0, 4.0, 4.0, 0.5, 0.2, 0.05)
+
+# GPS gates, validated on held-out seeds in Stage 6.2.
+ADAPTIVE_GATE = 11.83
+HARD_REJECTION_GATE = 25.0
+MAX_COVARIANCE_INFLATION = 5.0
+
+# Robust mode.
+MAX_SINGLE_FIX_JUMP = 10.0 * GPS_STD  # m; larger possible jumps need confirming
+MAX_CONFIRMATION_AGE = 3.0            # s; older fixes prove nothing
+LOCKOUT_REJECTIONS = 5                # consecutive rejections before a restart
+
+# Process noise that does not depend on the state.
+_Q_CONSTANT = np.diag([
+    0.0, 0.0, 0.0,
+    (GYRO_NOISE_STD * DT) ** 2,
+    ACCEL_BIAS_RW_STD**2 * DT,  # Random walks grow with time, hence DT, not DT^2.
+    GYRO_BIAS_RW_STD**2 * DT,
+])
+
+
+# -------------------- PREDICTION --------------------
+
+def predict(state, covariance, accel_measurement, gyro_measurement):
+    """One 100 Hz prediction. Runs 6000 times per run, so it avoids small arrays."""
+    x, y, v, heading, accel_bias, gyro_bias = state.tolist()
+    accel = accel_measurement - accel_bias
+    c, s = cos(heading), sin(heading)
+    half_dt2 = 0.5 * DT**2
+    distance = v * DT + accel * half_dt2
+
+    predicted = np.array([
+        x + distance * c,
+        y + distance * s,
+        v + accel * DT,
+        wrap_angle(heading + (gyro_measurement - gyro_bias) * DT),
+        accel_bias,
+        gyro_bias,
+    ])
+
+    # Jacobian of the motion above.
+    F = IDENTITY.copy()
+    F[0, 2], F[0, 3], F[0, 4] = c * DT, -distance * s, -c * half_dt2
+    F[1, 2], F[1, 3], F[1, 4] = s * DT, distance * c, -s * half_dt2
+    F[2, 4] = F[3, 5] = -DT
+
+    P = F @ covariance @ F.T + _Q_CONSTANT
+
+    # Accelerometer noise enters x, y and v together: Q += g g^T.
+    gx = ACCEL_NOISE_STD * half_dt2 * c
+    gy = ACCEL_NOISE_STD * half_dt2 * s
+    gv = ACCEL_NOISE_STD * DT
+    P[0, 0] += gx * gx
+    P[1, 1] += gy * gy
+    P[2, 2] += gv * gv
+    P[0, 1] += gx * gy
+    P[1, 0] += gx * gy
+    P[0, 2] += gx * gv
+    P[2, 0] += gx * gv
+    P[1, 2] += gy * gv
+    P[2, 1] += gy * gv
+    return predicted, 0.5 * (P + P.T)
+
+
+# -------------------- GPS HANDLING --------------------
+
+def adaptive_inflation(nis):
+    """Measurement noise multiplier for a fix below the rejection gate."""
+    if nis <= ADAPTIVE_GATE:
+        return 1.0
+    return min(MAX_COVARIANCE_INFLATION, nis / ADAPTIVE_GATE)
+
+
+class RobustGate:
+    """Per-run memory for the two protections of robust mode."""
+
+    def __init__(self):
+        # Previous fix as (time, offset from the filter's position). The filter
+        # starts exactly on the first fix, so that offset is zero.
+        self.previous = (0.0, np.zeros(2))
+        self.rejected = []  # Consecutive rejected fixes as (time, position).
+
+    def assess(self, time, measurement, innovation, S, nis, state, covariance):
+        """Return "accept", "hold" (not trusted yet), "reject" or "restart"."""
+        if nis >= HARD_REJECTION_GATE:
+            self.rejected.append((time, measurement))
+            self.previous = (time, innovation)
+            locked_out = len(self.rejected) >= LOCKOUT_REJECTIONS
+            return "restart" if locked_out else "reject"
+
+        self.rejected = []
+        # Largest innovation that could still pass the gate, over all directions.
+        largest_jump = np.sqrt(HARD_REJECTION_GATE * np.linalg.eigvalsh(S)[-1])
+        if (largest_jump <= MAX_SINGLE_FIX_JUMP
+                or self.is_confirmed(time, innovation, state, covariance)):
+            return "accept"
+        self.previous = (time, innovation)
+        return "hold"
+
+    def note_accepted(self, time, offset):
+        """An accepted fix supports the next one; offset is after correction."""
+        self.previous = (time, offset)
+
+    def is_confirmed(self, time, innovation, state, covariance):
+        """
+        Does this fix agree with the previous one?
+
+        No correction happened in between, so the filter's position error is
+        in both offsets and cancels in their difference. What remains is GPS
+        noise plus the drift gained since, from speed and heading errors.
+        """
+        previous_time, previous_offset = self.previous
+        age = time - previous_time
+        if age > MAX_CONFIRMATION_AGE:
+            return False
+        v, heading = state[2], state[3]
+        c, s = cos(heading), sin(heading)
+        J = age * np.array([[c, -v * s], [s, v * c]])
+        spread = 2.0 * R_GPS + J @ covariance[2:4, 2:4] @ J.T
+        change = innovation - previous_offset
+        return change @ np.linalg.solve(spread, change) <= ADAPTIVE_GATE
+
+    def restart(self):
+        """
+        New state and covariance from the rejected fixes.
+
+        The old speed, heading and biases led to the lockout, so they are
+        dropped. A straight line through the fixes gives speed and heading.
+        """
+        times = np.array([t for t, _ in self.rejected])
+        positions = np.array([p for _, p in self.rejected])
+        velocity = np.polyfit(times - times[-1], positions, 1)[0]
+        self.rejected = []
+        self.previous = (times[-1], np.zeros(2))
+        state = np.array([
+            *positions[-1], np.hypot(*velocity),
+            np.arctan2(velocity[1], velocity[0]), 0.0, 0.0,
+        ])
+        return state, np.diag(INITIAL_VARIANCES)
+
+
+# -------------------- FILTER --------------------
+
+def run_filter(truth, imu, gps, mode):
+    """Run one mode over a dataset and return per-step histories."""
+    if mode not in MODES:
+        raise ValueError(f"mode must be one of {MODES}")
+
+    n = len(imu["time"])
+    states = np.zeros((n, STATE_SIZE))
+    covariances = np.zeros((n, STATE_SIZE, STATE_SIZE))
+    nis_values = np.full(n, np.nan)
+    accepted = np.zeros(n, dtype=bool)
+    held = np.zeros(n, dtype=bool)
+    restarted = np.zeros(n, dtype=bool)
+    inflation = np.full(n, np.nan)
+
+    # Plain floats index faster than NumPy scalars in the loop.
+    accel = np.asarray(imu["accel_x"]).tolist()
+    gyro = np.asarray(imu["gyro_z"]).tolist()
+    fixes = np.column_stack((gps["x"], gps["y"]))
+    fix_at = {int(k): i for i, k in enumerate(np.rint(gps["time"] / DT))}
+
+    # Position from the first fix; speed and heading are nominal guesses.
+    state = np.array([*fixes[0], INITIAL_SPEED, 0.0, 0.0, 0.0])
+    covariance = np.diag(INITIAL_VARIANCES)
+    states[0], covariances[0] = state, covariance
+    gate = RobustGate()
+
+    for k in range(1, n):
+        # IMU sample k - 1 covers the interval from k - 1 to k.
+        state, covariance = predict(state, covariance, accel[k - 1], gyro[k - 1])
+
+        if k in fix_at:
+            fix = fixes[fix_at[k]]
+            innovation, S, nis = innovation_statistics(
+                state, covariance, fix, R_GPS
+            )
+            if mode == "standard":
+                action = "accept"
+            elif mode == "adaptive":
+                action = "accept" if nis < HARD_REJECTION_GATE else "reject"
+            else:
+                action = gate.assess(
+                    k * DT, fix, innovation, S, nis, state, covariance
+                )
+
+            nis_values[k] = nis
+            inflation[k] = 1.0
+            if action == "accept":
+                if mode != "standard":
+                    inflation[k] = adaptive_inflation(nis)
+                state, covariance = gps_correction(
+                    state, covariance, fix, R_GPS * inflation[k]
+                )
+                gate.note_accepted(k * DT, fix - state[:2])
+            elif action == "restart":
+                state, covariance = gate.restart()
+
+            accepted[k] = action in ("accept", "restart")
+            held[k] = action == "hold"
+            restarted[k] = action == "restart"
+
+        states[k], covariances[k] = state, covariance
+
+    position_error = states[:, :2] - np.column_stack((truth["x"], truth["y"]))
+    return {
+        "states": states,
+        "covariances": covariances,
+        "nis": nis_values,
+        "gps_accepted": accepted,
+        "gps_held": held,
+        "gps_restart": restarted,
+        "gps_inflation": inflation,
+        "position_error": position_error,
+        "position_rmse": float(np.sqrt(np.mean(np.sum(position_error**2, axis=1)))),
+    }
+
+
+def classify_fixes(result, gps):
+    """
+    Compare decisions with the injected-outlier labels; positive = not used.
+
+    Good fixes held for confirmation are counted separately from good fixes
+    that were rejected (FP), because holding only delays recovery.
+    """
+    k = np.rint(gps["time"] / DT).astype(int)[1:]  # The first fix is the start.
+    outlier = np.asarray(gps["outlier"], dtype=bool)[1:]
+    accepted, held = result["gps_accepted"][k], result["gps_held"][k]
+    return {
+        "tp": int(np.sum(~accepted & outlier)),
+        "fp": int(np.sum(~accepted & ~held & ~outlier)),
+        "fn": int(np.sum(accepted & outlier)),
+        "tn": int(np.sum(accepted & ~outlier)),
+        "held": int(np.sum(held & ~outlier)),
+    }
+
+
+# -------------------- EXAMPLE DATASETS --------------------
+
+def load_dataset(manoeuvre):
+    paths = [STAGE07_DATA / f"{manoeuvre}_{part}.csv"
+             for part in ("ground_truth", "imu", "gps")]
+    for path in paths:
+        if not path.exists():
+            raise FileNotFoundError(
+                f"Missing {path}. Run stage07_2_sensor_simulation.py first."
+            )
+    truth, imu, gps = (
+        np.genfromtxt(path, delimiter=",", names=True) for path in paths
+    )
+
+    if not np.allclose(truth["time"], imu["time"], atol=1e-9):
+        raise ValueError("Ground-truth and IMU timestamps do not align.")
+    if not np.allclose(np.diff(imu["time"]), DT, atol=1e-8):
+        raise ValueError("IMU data is not sampled at 100 Hz.")
+    if not np.allclose(np.diff(gps["time"]), 1.0, atol=1e-8):
+        raise ValueError("GPS data is not sampled at 1 Hz.")
+    return truth, imu, gps
+
+
+def save_estimates(manoeuvre, time, results):
+    names = ["time"]
+    columns = [time]
+    for mode, result in results.items():
+        names += [f"{mode}_{name}" for name in (
+            "x", "y", "v", "heading", "accel_bias", "gyro_bias",
+            "error_x", "error_y",
+        )]
+        columns += [result["states"], result["position_error"]]
+    # Micrometre precision keeps the files a third of their full-precision size.
+    np.savetxt(OUTPUT_DIR / f"{manoeuvre}_ekf_estimates.csv",
+               np.column_stack(columns), delimiter=",", fmt="%.6f",
+               header=",".join(names), comments="")
+
+
+def plot_results(manoeuvre, truth, gps, results):
+    import matplotlib.pyplot as plt
+    from plotting import finish
+
+    fig, axes = plt.subplots(2, 2, figsize=(14, 10), layout="constrained")
+    fig.suptitle(f"Stage 7.3: {manoeuvre.replace('_', ' ').title()}")
+    trajectory, error, speed, consistency = axes.flat
+    outlier = gps["outlier"].astype(bool)
+    k = np.rint(gps["time"] / DT).astype(int)[1:]
+
+    trajectory.plot(truth["x"], truth["y"], "k", label="Ground truth")
+    trajectory.scatter(gps["x"], gps["y"], s=12, alpha=0.5, label="GPS")
+    trajectory.scatter(gps["x"][outlier], gps["y"][outlier], marker="x", s=65,
+                       label="Injected outlier")
+    speed.plot(truth["time"], truth["velocity"], "k", label="True speed")
+    # Robust usually coincides with adaptive, so draw it dashed on top.
+    styles = {"standard": "-", "adaptive": "-", "robust": "--"}
+    for mode, result in results.items():
+        label, style = f"{mode.title()} EKF", styles[mode]
+        states = result["states"]
+        trajectory.plot(states[:, 0], states[:, 1], style, label=label)
+        error.plot(truth["time"], np.hypot(*result["position_error"].T), style,
+                   label=label)
+        speed.plot(truth["time"], states[:, 2], style, label=label)
+        consistency.semilogy(gps["time"][1:], result["nis"][k], style, marker=".",
+                             label=label)
+    consistency.axhline(ADAPTIVE_GATE, color="gray", linestyle=":",
+                        label="Adaptive gate")
+
+    finish(trajectory, "Trajectory", "X (m)", "Y (m)")
+    trajectory.axis("equal")
+    finish(error, "Position error", "Time (s)", "Error (m)")
+    finish(speed, "Speed", "Time (s)", "m/s")
+    finish(consistency, "GPS innovation consistency", "Time (s)", "NIS (log scale)")
+    fig.savefig(OUTPUT_DIR / f"{manoeuvre}_ekf_comparison.png", dpi=160)
+
+
+def main():
+    import matplotlib.pyplot as plt
+
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    lines = ["manoeuvre,mode,position_rmse,fixes_accepted,fixes_held,fixes_rejected"]
+    for manoeuvre in MANOEUVRES:
+        truth, imu, gps = load_dataset(manoeuvre)
+        results = {mode: run_filter(truth, imu, gps, mode) for mode in MODES}
+
+        print(f"\n========== {manoeuvre.upper()} ==========")
+        for mode, result in results.items():
+            used = int(np.sum(result["gps_accepted"]))
+            held = int(np.sum(result["gps_held"]))
+            unused = len(gps) - 1 - used - held
+            counts = classify_fixes(result, gps)
+            print(f"{mode:<9} RMSE {result['position_rmse']:.3f} m | "
+                  f"accepted {used}, held {held}, rejected {unused} | "
+                  f"TP={counts['tp']} FP={counts['fp']} "
+                  f"FN={counts['fn']} TN={counts['tn']}")
+            lines.append(f"{manoeuvre},{mode},{result['position_rmse']:.6f},"
+                         f"{used},{held},{unused}")
+        save_estimates(manoeuvre, truth["time"], results)
+        plot_results(manoeuvre, truth, gps, results)
+
+    (OUTPUT_DIR / "summary.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"\nResults saved in: {OUTPUT_DIR}")
+    plt.show()
+
+
+if __name__ == "__main__":
+    main()
