@@ -12,6 +12,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "common"))
 sys.path.insert(0, str(ROOT / "stages" / "stage07_vehicle_sensor_fusion"))
+sys.path.insert(0, str(ROOT / "stages" / "stage08_real_vehicle_data"))
 
 import ekf_math
 import ekf_van_loan
@@ -20,6 +21,7 @@ import stage07_3_2_gps_outage as outage_test
 import stage07_3_4_gps_degradation as degradation
 import stage07_3_ekf as ekf
 import stage07_4_final_evaluation as final
+import stage08_1_data_check as real_data
 
 
 class SharedMath(unittest.TestCase):
@@ -128,6 +130,19 @@ class FinalEvaluation(unittest.TestCase):
         for row in rows:
             self.assertAlmostEqual(
                 row["rmse_m"], saved[row["scenario"], row["mode"]], places=6)
+
+
+@unittest.skipUnless((real_data.DATA_DIR / "nagoya").exists(),
+                     "PPC dataset not downloaded")
+class RealData(unittest.TestCase):
+    def test_imu_axes(self):
+        """Forward, left and up are positive, in SI units, with aligned clocks."""
+        row = real_data.check_drive("nagoya/run3")
+        for key in ("gyro_z_per_yaw_rate", "accel_x_per_forward",
+                    "accel_x_per_pitch", "accel_y_per_left", "accel_y_per_roll"):
+            self.assertAlmostEqual(row[key], 1.0, delta=0.03, msg=key)
+        self.assertAlmostEqual(row["accel_z_at_rest"], 9.8, delta=0.05)
+        self.assertEqual(row["clock_offset_s"], 0.0)
 
 
 if __name__ == "__main__":

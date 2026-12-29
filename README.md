@@ -27,6 +27,7 @@ common/                 shared code
   plotting.py, paths.py   figure helpers and repository paths
 stages/                 one folder per stage, each script runnable
 data/generated/stage07/ example datasets written by stage 7.2
+data/raw/               downloaded datasets, not in Git
 docs/                   the Stage 7 report
 results/                CSVs and figures, by stage
 tests/                  quick checks of the math and the filter
@@ -50,6 +51,7 @@ tests/                  quick checks of the math and the filter
 | 7.3.3 | Outages of 0, 2, 5 and 10 s over 200 runs |
 | 7.3.4 | Slow drift, offsets, small outliers and noisier GPS over 100 runs |
 | 7.4 | Final evaluation of all modes on unseen data, and the report |
+| 8.1 | Real car data: are the axes, units, clocks and noise what we assume? |
 
 Stage 7.3 reads the datasets written by 7.2. The other 7.3.x scripts simulate
 their own data. 7.3.3 takes 2 to 7 minutes and 7.3.4 and 7.4 up to 5 minutes; the rest
@@ -77,7 +79,25 @@ alone is off by 2.83 m, and the IMU alone drifts to 143 m.
 The [Stage 7 report](docs/stage07_report.md) has the maths, consistency checks,
 failure analysis and full limitations.
 
+## Real data (Stage 8, in progress)
+
+Stage 8 uses the [PPC dataset](https://github.com/taroz/PPC-Dataset) (MIT
+licence): six drives in Nagoya and Tokyo with a 100 Hz IMU, raw GNSS
+measurements and an accurate reference trajectory. Download it from the link in
+its README and unpack it into `data/raw/ppc/`, so that
+`data/raw/ppc/nagoya/run1/imu.csv` exists.
+
+Stage 8.1 compared the IMU with the reference:
+
+- The axes are x forward, y left and z up. The dataset's README says y right and
+  z down, but the data disagrees on every axis.
+- Scale, units and clocks are right.
+- Gravity is the main gap to the simulation. On slopes it adds up to 1.45 m/s² to
+  the forward axis, which the planar filter would read as acceleration.
+
 ## Limitations
+
+These apply to the simulated stages (1 to 7).
 
 - Planar motion only: no roll, pitch, or gravity leaking into the IMU axes.
 - No sensor misalignment, wheel slip, IMU saturation or timing delays.
@@ -88,4 +108,4 @@ failure analysis and full limitations.
   speed or a map, might catch it. Neither has been tried.
 - If GPS is consistently wrong for five or more fixes, robust mode will follow
   it. Two sources cannot show which one is at fault.
-- Not validated on real vehicle data.
+- The filter has not been run on real vehicle data yet.
