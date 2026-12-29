@@ -9,11 +9,13 @@ import matplotlib.pyplot as plt
 
 # -------------------- PARAMETERS ----------------------------
 
-DT = 0.1
+DT = 0.01
 DURATION = 60.0
-N = int(DURATION / DT) + 1
+N = int(round(DURATION / DT)) + 1
 
 TIME = np.arange(N) * DT
+
+VEHICLE_RATE = 1.0 / DT
 
 WHEELBASE = 2.7
 INITIAL_SPEED = 5.0
@@ -305,6 +307,12 @@ def simulate_vehicle(manoeuvre):
         steering,
         DT
     )
+
+    assert len(TIME) == 6001
+    assert np.isclose(TIME[0], 0.0)
+    assert np.isclose(TIME[-1], 60.0)
+    assert np.allclose(np.diff(TIME), 0.01)
+
 
     return {
         "time": TIME,
