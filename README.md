@@ -56,6 +56,7 @@ tests/                  quick checks of the math and the filter
 | 8.1 | Real car data: are the axes, units, clocks and noise what we assume? |
 | 8.2 | GPS positions computed from raw satellite data: how large are real errors? |
 | 8.3 | The Stage 7 filter on real drives, unchanged: what breaks first? |
+| 8.4 | Detect stops from the IMU and hold heading and speed while parked |
 
 Stage 7.3 reads the datasets written by 7.2. The other 7.3.x scripts simulate
 their own data. 7.3.3 takes 2 to 7 minutes and 7.3.4 and 7.4 up to 5 minutes; the rest
@@ -145,6 +146,26 @@ changes the standard and robust medians by at most 0.1 m.
   a stationary car points, so GPS jitter turns the estimate. In robust mode the
   typical heading error grows from 1 to 5 degrees when stopping to 8 to 68 when
   driving off. The simulated car never stopped.
+
+Stage 8.4 detects stops from the IMU alone and holds heading and speed until the
+car moves; how GPS fixes are accepted is unchanged. The detector finds 74 to 94%
+of the parked time and is never wrong above 0.8 m/s. Robust mode, before and after:
+
+| Drive | Heading error driving off | Median position error | 95% of errors below |
+| --- | --- | --- | --- |
+| Nagoya 1 | 14.6 to 0.9 degrees | 1.34 to 1.28 m | 23.0 to 21.2 m |
+| Nagoya 2 | 38.8 to 9.6 degrees | 1.80 to 1.55 m | 65.4 to 48.7 m |
+| Nagoya 3 | 68.2 to 4.7 degrees | 3.26 to 2.90 m | 27.7 to 23.5 m |
+| Tokyo 1 | 22.7 to 3.1 degrees | 2.73 to 2.71 m | 47.2 to 42.3 m |
+| Tokyo 2 | 9.7 to 3.2 degrees | 2.21 to 2.22 m | 11.5 to 11.5 m |
+| Tokyo 3 | 7.6 to 3.3 degrees | 2.80 to 2.80 m | 34.1 to 30.1 m |
+
+- **Standard and adaptive mode do not gain reliably**, and are worse on some
+  drives. Bad GPS while driving can turn their estimate around, and holding then
+  keeps the wrong heading.
+- **The parked heading did cause most adaptive lockouts.** With ideal GPS and
+  level roads (`--ideal`), adaptive mode got lost on five of six drives before
+  and on one after. With real GPS it still fails on all six.
 
 ## Limitations
 

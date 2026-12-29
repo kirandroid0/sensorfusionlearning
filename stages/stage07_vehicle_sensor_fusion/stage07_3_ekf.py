@@ -49,6 +49,10 @@ ACCEL_BIAS_RW_STD = 0.025
 GYRO_BIAS_RW_STD = 0.0025
 R_GPS = np.diag([GPS_STD**2, GPS_STD**2])
 
+# Car reported as parked (Stage 8.4).
+PARKED_SPEED_STD = 0.05                 # m/s; how still it really is
+PARKED_POSITION_VAR = GPS_STD**2 / 2.0  # m^2; never claim to know more than this
+
 INITIAL_SPEED = 5.0
 INITIAL_VARIANCES = (4.0, 4.0, 4.0, 0.5, 0.2, 0.05)
 
@@ -112,6 +116,45 @@ def predict(state, covariance, accel_measurement, gyro_measurement):
     P[1, 2] += gy * gv
     P[2, 1] += gy * gv
     return predicted, 0.5 * (P + P.T)
+
+
+# -------------------- PARKED CAR (STAGE 8.4) --------------------
+
+def hold_still(state, covariance):
+    """
+    One 100 Hz step for a parked car: speed is zero, nothing else moves.
+
+    The gyro is ignored, so heading neither drifts nor becomes less certain.
+    Only the biases keep wandering.
+    """
+    state = state.copy()
+    state[2] = 0.0
+    P = covariance.copy()
+    P[2, :] = P[:, 2] = 0.0
+    P[2, 2] = PARKED_SPEED_STD**2
+    P[4, 4] += _Q_CONSTANT[4, 4]
+    P[5, 5] += _Q_CONSTANT[5, 5]
+    return state, P
+
+
+def position_correction(state, P, measurement, R):
+    """
+    GPS update that moves only x and y, leaving speed and heading held.
+
+    Successive fixes of a parked car share most of their error, so averaging
+    them helps far less than the filter believes. The variance floor stops a
+    long stop from making it so sure that it rejects good fixes afterwards.
+    """
+    K = np.zeros((STATE_SIZE, 2))
+    K[:2] = np.linalg.solve(P[:2, :2] + R, P[:2, :2]).T
+    state = state + K @ (measurement - state[:2])
+    A = IDENTITY.copy()
+    A[:, :2] -= K
+    # Joseph form, which is valid for any gain and not just the optimal one.
+    P = A @ P @ A.T + K @ R @ K.T
+    for i in (0, 1):
+        P[i, i] = max(P[i, i], PARKED_POSITION_VAR)
+    return state, 0.5 * (P + P.T)
 
 
 # -------------------- GPS HANDLING --------------------
@@ -193,12 +236,16 @@ class RobustGate:
 
 # -------------------- FILTER --------------------
 
-def run_filter(truth, imu, gps, mode, initial_motion=(INITIAL_SPEED, 0.0)):
+def run_filter(truth, imu, gps, mode, initial_motion=(INITIAL_SPEED, 0.0),
+               parked=None):
     """
     Run one mode over a dataset and return per-step histories.
 
     initial_motion is the assumed starting speed and heading. The default suits
     the simulated drives; real ones start differently (Stage 8.3).
+
+    parked optionally marks the IMU samples at which the car is known to stand
+    still. Heading and speed are then held (Stage 8.4).
     """
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}")
@@ -215,6 +262,7 @@ def run_filter(truth, imu, gps, mode, initial_motion=(INITIAL_SPEED, 0.0)):
     # Plain floats index faster than NumPy scalars in the loop.
     accel = np.asarray(imu["accel_x"]).tolist()
     gyro = np.asarray(imu["gyro_z"]).tolist()
+    parked = [False] * n if parked is None else np.asarray(parked).tolist()
     fixes = np.column_stack((gps["x"], gps["y"]))
     fix_at = {int(k): i for i, k in enumerate(np.rint(gps["time"] / DT))}
 
@@ -226,7 +274,12 @@ def run_filter(truth, imu, gps, mode, initial_motion=(INITIAL_SPEED, 0.0)):
 
     for k in range(1, n):
         # IMU sample k - 1 covers the interval from k - 1 to k.
-        state, covariance = predict(state, covariance, accel[k - 1], gyro[k - 1])
+        still = parked[k - 1]
+        if still:
+            state, covariance = hold_still(state, covariance)
+        else:
+            state, covariance = predict(
+                state, covariance, accel[k - 1], gyro[k - 1])
 
         if k in fix_at:
             fix = fixes[fix_at[k]]
@@ -247,12 +300,18 @@ def run_filter(truth, imu, gps, mode, initial_motion=(INITIAL_SPEED, 0.0)):
             if action == "accept":
                 if mode != "standard":
                     inflation[k] = adaptive_inflation(nis)
-                state, covariance = gps_correction(
+                correct = position_correction if still else gps_correction
+                state, covariance = correct(
                     state, covariance, fix, R_GPS * inflation[k]
                 )
                 gate.note_accepted(k * DT, fix - state[:2])
             elif action == "restart":
+                held_state, held_covariance = state, covariance
                 state, covariance = gate.restart()
+                if still:
+                    # GPS jitter says nothing about heading: only move the car.
+                    state[2:] = held_state[2:]
+                    covariance[2:, 2:] = held_covariance[2:, 2:]
 
             accepted[k] = action in ("accept", "restart")
             held[k] = action == "hold"

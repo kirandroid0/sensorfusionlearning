@@ -25,6 +25,7 @@ import stage07_4_final_evaluation as final
 import stage08_1_data_check as real_data
 import stage08_2_gps_positions as real_gps
 import stage08_3_baseline_filter as real_filter
+import stage08_4_parked_heading as parked_stage
 
 
 class SharedMath(unittest.TestCase):
@@ -135,6 +136,56 @@ class FinalEvaluation(unittest.TestCase):
                 row["rmse_m"], saved[row["scenario"], row["mode"]], places=6)
 
 
+class ParkedCar(unittest.TestCase):
+    """A parked car with GPS jitter, which used to turn the heading estimate."""
+
+    N = 6000
+
+    def setUp(self):
+        rng = np.random.default_rng(0)
+        time = np.arange(self.N) * ekf.DT
+        zeros = np.zeros(self.N)
+        self.truth = {"x": zeros, "y": zeros}
+        self.imu = {"time": time, "accel_x": rng.normal(0.0, 0.05, self.N),
+                    "gyro_z": rng.normal(0.0, 0.002, self.N)}
+        jitter = rng.normal(0.0, 2.0, (2, self.N // 100))
+        self.gps = {"time": time[::100], "x": jitter[0], "y": jitter[1]}
+
+    def run_mode(self, mode, parked):
+        return ekf.run_filter(self.truth, self.imu, self.gps, mode, (0.0, 1.0),
+                              parked)
+
+    def test_heading_and_speed_are_held(self):
+        for mode in ekf.MODES:
+            with self.subTest(mode=mode):
+                result = self.run_mode(mode, np.ones(self.N, dtype=bool))
+                np.testing.assert_allclose(result["states"][1:, 2], 0.0)
+                np.testing.assert_allclose(result["states"][:, 3], 1.0)
+                # Position still follows GPS, without becoming overconfident.
+                self.assertLess(np.hypot(*result["states"][-1, :2]), 4.0)
+                P = result["covariances"][-1]
+                self.assertGreaterEqual(P[0, 0], ekf.PARKED_POSITION_VAR)
+                self.assertGreater(np.linalg.eigvalsh(P).min(), 0.0)
+
+    def test_never_parked_changes_nothing(self):
+        a = self.run_mode("robust", None)["states"]
+        b = self.run_mode("robust", np.zeros(self.N, dtype=bool))["states"]
+        np.testing.assert_array_equal(a, b)
+        self.assertGreater(np.abs(a[:, 3] - 1.0).max(), 0.2)  # The old problem.
+
+    def test_detector_is_causal(self):
+        """Later samples must not change an earlier decision."""
+        rng = np.random.default_rng(1)
+        accel = rng.normal(0.0, 0.005, (1000, 3)) + [0.3, 0.0, 9.8]
+        gyro = rng.normal(0.0, 1e-4, (1000, 3))
+        accel[600:, 0] += np.sin(np.arange(400) * 0.05)
+        parked = parked_stage.detect_parked(accel, gyro)
+        self.assertTrue(parked[200:600].all())
+        self.assertFalse(parked[660:].any())
+        np.testing.assert_array_equal(
+            parked[:500], parked_stage.detect_parked(accel[:500], gyro[:500]))
+
+
 class GnssSolver(unittest.TestCase):
     """Made-up satellites and exact ranges, so the right answer is known."""
 
@@ -219,6 +270,12 @@ class RealData(unittest.TestCase):
         self.assertGreater(len(fixes) / epochs, 0.95)
         self.assertGreater(many.sum(), 100)
         self.assertLess(np.median(error[many]), 2.0)
+
+    def test_stop_detector(self):
+        """On a drive that was not used to choose the limits."""
+        row = parked_stage.check_detector("nagoya/run3")
+        self.assertGreater(row["parked_time_found"], 0.8)
+        self.assertLess(row["moving_time_called_parked"], 0.002)
 
     def test_filter_inputs_line_up(self):
         """Motion integrated from the IMU must follow the reference."""
