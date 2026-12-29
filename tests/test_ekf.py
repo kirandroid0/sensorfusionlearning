@@ -26,6 +26,7 @@ import stage08_1_data_check as real_data
 import stage08_2_gps_positions as real_gps
 import stage08_3_baseline_filter as real_filter
 import stage08_4_parked_heading as parked_stage
+import stage08_5_gps_quality as quality_stage
 
 
 class SharedMath(unittest.TestCase):
@@ -173,6 +174,28 @@ class ParkedCar(unittest.TestCase):
         np.testing.assert_array_equal(a, b)
         self.assertGreater(np.abs(a[:, 3] - 1.0).max(), 0.2)  # The old problem.
 
+    def test_error_size_per_fix(self):
+        """Nominal sizes change nothing, and a poor fix pulls less."""
+        parked = np.arange(self.N) > 3000
+        count = len(self.gps["x"])
+        for mode in ekf.MODES:
+            with self.subTest(mode=mode):
+                default = self.run_mode(mode, parked)["states"]
+                same = ekf.run_filter(
+                    self.truth, self.imu, self.gps, mode, (0.0, 1.0), parked,
+                    np.full(count, ekf.GPS_STD))["states"]
+                np.testing.assert_array_equal(default, same)
+        self.gps["x"][30] += 20.0
+        sizes = np.full(count, ekf.GPS_STD)
+        shifts = []
+        for size in (ekf.GPS_STD, 20.0):
+            sizes[30] = size
+            states = ekf.run_filter(
+                self.truth, self.imu, self.gps, "standard", (0.0, 1.0), None,
+                sizes)["states"]
+            shifts.append(abs(states[3000, 0] - states[2999, 0]))
+        self.assertLess(shifts[1], 0.2 * shifts[0])
+
     def test_detector_is_causal(self):
         """Later samples must not change an earlier decision."""
         rng = np.random.default_rng(1)
@@ -270,6 +293,16 @@ class RealData(unittest.TestCase):
         self.assertGreater(len(fixes) / epochs, 0.95)
         self.assertGreater(many.sum(), 100)
         self.assertLess(np.median(error[many]), 2.0)
+
+    def test_gps_error_model(self):
+        """More satellites mean less error; more exclusions mean more."""
+        model = quality_stage.fit_error_model()
+        self.assertLess(model[1], 0.0)
+        self.assertGreater(model[2], 0.0)
+        check = quality_stage.calibration("nagoya/run1", model, 2.0)
+        other = quality_stage.calibration("tokyo/run1", model, 2.0)
+        share = 0.5 * (check["by satellites"] + other["by satellites"])
+        self.assertAlmostEqual(share, quality_stage.COVERAGE, delta=0.08)
 
     def test_stop_detector(self):
         """On a drive that was not used to choose the limits."""

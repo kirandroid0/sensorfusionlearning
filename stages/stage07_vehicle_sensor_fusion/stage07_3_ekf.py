@@ -137,7 +137,7 @@ def hold_still(state, covariance):
     return state, P
 
 
-def position_correction(state, P, measurement, R):
+def position_correction(state, P, measurement, R, inflation=1.0):
     """
     GPS update that moves only x and y, leaving speed and heading held.
 
@@ -146,14 +146,17 @@ def position_correction(state, P, measurement, R):
     long stop from making it so sure that it rejects good fixes afterwards.
     """
     K = np.zeros((STATE_SIZE, 2))
-    K[:2] = np.linalg.solve(P[:2, :2] + R, P[:2, :2]).T
+    K[:2] = np.linalg.solve(P[:2, :2] + R * inflation, P[:2, :2]).T
     state = state + K @ (measurement - state[:2])
     A = IDENTITY.copy()
     A[:, :2] -= K
     # Joseph form, which is valid for any gain and not just the optimal one.
-    P = A @ P @ A.T + K @ R @ K.T
+    # A poor fix has a higher floor, but must not undo what was known before.
+    # Inflation is a reaction to one surprising fix, so it does not count here.
+    floors = [max(PARKED_POSITION_VAR, min(P[i, i], R[i, i] / 2.0)) for i in (0, 1)]
+    P = A @ P @ A.T + K @ (R * inflation) @ K.T
     for i in (0, 1):
-        P[i, i] = max(P[i, i], PARKED_POSITION_VAR)
+        P[i, i] = max(P[i, i], floors[i])
     return state, 0.5 * (P + P.T)
 
 
@@ -169,34 +172,37 @@ def adaptive_inflation(nis):
 class RobustGate:
     """Per-run memory for the two protections of robust mode."""
 
-    def __init__(self):
-        # Previous fix as (time, offset from the filter's position). The filter
-        # starts exactly on the first fix, so that offset is zero.
-        self.previous = (0.0, np.zeros(2))
-        self.rejected = []  # Consecutive rejected fixes as (time, position).
+    def __init__(self, R):
+        # Previous fix as (time, offset from the filter's position, noise). The
+        # filter starts exactly on the first fix, so that offset is zero.
+        self.previous = (0.0, np.zeros(2), R)
+        self.rejected = []  # Consecutive rejects as (time, position, noise).
 
-    def assess(self, time, measurement, innovation, S, nis, state, covariance):
+    def assess(self, time, measurement, innovation, R, nis, state, covariance):
         """Return "accept", "hold" (not trusted yet), "reject" or "restart"."""
         if nis >= HARD_REJECTION_GATE:
-            self.rejected.append((time, measurement))
-            self.previous = (time, innovation)
+            self.rejected.append((time, measurement, R))
+            self.previous = (time, innovation, R)
             locked_out = len(self.rejected) >= LOCKOUT_REJECTIONS
             return "restart" if locked_out else "reject"
 
         self.rejected = []
         # Largest innovation that could still pass the gate, over all directions.
+        # It uses the nominal GPS noise: the danger is an unsure filter, while
+        # a fix known to be poor has little pull anyway.
+        S = covariance[:2, :2] + R_GPS
         largest_jump = np.sqrt(HARD_REJECTION_GATE * np.linalg.eigvalsh(S)[-1])
         if (largest_jump <= MAX_SINGLE_FIX_JUMP
-                or self.is_confirmed(time, innovation, state, covariance)):
+                or self.is_confirmed(time, innovation, R, state, covariance)):
             return "accept"
-        self.previous = (time, innovation)
+        self.previous = (time, innovation, R)
         return "hold"
 
-    def note_accepted(self, time, offset):
+    def note_accepted(self, time, offset, R):
         """An accepted fix supports the next one; offset is after correction."""
-        self.previous = (time, offset)
+        self.previous = (time, offset, R)
 
-    def is_confirmed(self, time, innovation, state, covariance):
+    def is_confirmed(self, time, innovation, R, state, covariance):
         """
         Does this fix agree with the previous one?
 
@@ -204,14 +210,14 @@ class RobustGate:
         in both offsets and cancels in their difference. What remains is GPS
         noise plus the drift gained since, from speed and heading errors.
         """
-        previous_time, previous_offset = self.previous
+        previous_time, previous_offset, previous_R = self.previous
         age = time - previous_time
         if age > MAX_CONFIRMATION_AGE:
             return False
         v, heading = state[2], state[3]
         c, s = cos(heading), sin(heading)
         J = age * np.array([[c, -v * s], [s, v * c]])
-        spread = 2.0 * R_GPS + J @ covariance[2:4, 2:4] @ J.T
+        spread = previous_R + R + J @ covariance[2:4, 2:4] @ J.T
         change = innovation - previous_offset
         return change @ np.linalg.solve(spread, change) <= ADAPTIVE_GATE
 
@@ -222,22 +228,30 @@ class RobustGate:
         The old speed, heading and biases led to the lockout, so they are
         dropped. A straight line through the fixes gives speed and heading.
         """
-        times = np.array([t for t, _ in self.rejected])
-        positions = np.array([p for _, p in self.rejected])
+        times = np.array([t for t, _, _ in self.rejected])
+        positions = np.array([p for _, p, _ in self.rejected])
         velocity = np.polyfit(times - times[-1], positions, 1)[0]
+        R = self.rejected[-1][2]
         self.rejected = []
-        self.previous = (times[-1], np.zeros(2))
+        self.previous = (times[-1], np.zeros(2), R)
         state = np.array([
             *positions[-1], np.hypot(*velocity),
             np.arctan2(velocity[1], velocity[0]), 0.0, 0.0,
         ])
-        return state, np.diag(INITIAL_VARIANCES)
+        return state, initial_covariance(R)
+
+
+def initial_covariance(R):
+    """Starting uncertainty when the position comes from one fix with noise R."""
+    covariance = np.diag(INITIAL_VARIANCES)
+    covariance[:2, :2] = R
+    return covariance
 
 
 # -------------------- FILTER --------------------
 
 def run_filter(truth, imu, gps, mode, initial_motion=(INITIAL_SPEED, 0.0),
-               parked=None):
+               parked=None, gps_std=None):
     """
     Run one mode over a dataset and return per-step histories.
 
@@ -246,6 +260,9 @@ def run_filter(truth, imu, gps, mode, initial_motion=(INITIAL_SPEED, 0.0),
 
     parked optionally marks the IMU samples at which the car is known to stand
     still. Heading and speed are then held (Stage 8.4).
+
+    gps_std optionally gives each fix its own error size in metres, in place of
+    GPS_STD for all of them (Stage 8.5).
     """
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}")
@@ -264,13 +281,15 @@ def run_filter(truth, imu, gps, mode, initial_motion=(INITIAL_SPEED, 0.0),
     gyro = np.asarray(imu["gyro_z"]).tolist()
     parked = [False] * n if parked is None else np.asarray(parked).tolist()
     fixes = np.column_stack((gps["x"], gps["y"]))
+    noises = ([R_GPS] * len(fixes) if gps_std is None
+              else [np.diag([s**2, s**2]) for s in np.asarray(gps_std).tolist()])
     fix_at = {int(k): i for i, k in enumerate(np.rint(gps["time"] / DT))}
 
     # Position from the first fix; speed and heading are nominal guesses.
     state = np.array([*fixes[0], *initial_motion, 0.0, 0.0])
-    covariance = np.diag(INITIAL_VARIANCES)
+    covariance = initial_covariance(noises[0])
     states[0], covariances[0] = state, covariance
-    gate = RobustGate()
+    gate = RobustGate(noises[0])
 
     for k in range(1, n):
         # IMU sample k - 1 covers the interval from k - 1 to k.
@@ -282,9 +301,9 @@ def run_filter(truth, imu, gps, mode, initial_motion=(INITIAL_SPEED, 0.0),
                 state, covariance, accel[k - 1], gyro[k - 1])
 
         if k in fix_at:
-            fix = fixes[fix_at[k]]
-            innovation, S, nis = innovation_statistics(
-                state, covariance, fix, R_GPS
+            fix, R = fixes[fix_at[k]], noises[fix_at[k]]
+            innovation, _, nis = innovation_statistics(
+                state, covariance, fix, R
             )
             if mode == "standard":
                 action = "accept"
@@ -292,7 +311,7 @@ def run_filter(truth, imu, gps, mode, initial_motion=(INITIAL_SPEED, 0.0),
                 action = "accept" if nis < HARD_REJECTION_GATE else "reject"
             else:
                 action = gate.assess(
-                    k * DT, fix, innovation, S, nis, state, covariance
+                    k * DT, fix, innovation, R, nis, state, covariance
                 )
 
             nis_values[k] = nis
@@ -300,11 +319,13 @@ def run_filter(truth, imu, gps, mode, initial_motion=(INITIAL_SPEED, 0.0),
             if action == "accept":
                 if mode != "standard":
                     inflation[k] = adaptive_inflation(nis)
-                correct = position_correction if still else gps_correction
-                state, covariance = correct(
-                    state, covariance, fix, R_GPS * inflation[k]
-                )
-                gate.note_accepted(k * DT, fix - state[:2])
+                if still:
+                    state, covariance = position_correction(
+                        state, covariance, fix, R, inflation[k])
+                else:
+                    state, covariance = gps_correction(
+                        state, covariance, fix, R * inflation[k])
+                gate.note_accepted(k * DT, fix - state[:2], R)
             elif action == "restart":
                 held_state, held_covariance = state, covariance
                 state, covariance = gate.restart()

@@ -57,6 +57,7 @@ tests/                  quick checks of the math and the filter
 | 8.2 | GPS positions computed from raw satellite data: how large are real errors? |
 | 8.3 | The Stage 7 filter on real drives, unchanged: what breaks first? |
 | 8.4 | Detect stops from the IMU and hold heading and speed while parked |
+| 8.5 | Give each GPS fix its own error size, from its satellite quality |
 
 Stage 7.3 reads the datasets written by 7.2. The other 7.3.x scripts simulate
 their own data. 7.3.3 takes 2 to 7 minutes and 7.3.4 and 7.4 up to 5 minutes; the rest
@@ -166,6 +167,32 @@ of the parked time and is never wrong above 0.8 m/s. Robust mode, before and aft
 - **The parked heading did cause most adaptive lockouts.** With ideal GPS and
   level roads (`--ideal`), adaptive mode got lost on five of six drives before
   and on one after. With real GPS it still fails on all six.
+
+Stage 8.5 replaces the fixed 2 m GPS error with a size for each fix, predicted
+from the satellites used and excluded. The prediction is fitted on Nagoya 1 and
+Tokyo 1. Averages over the other four drives:
+
+| Mode | GPS error size | Median | 95% of errors below | RMSE |
+| --- | --- | --- | --- | --- |
+| Standard | same 2 m | 3.21 m | 29.9 m | 15.1 m |
+| Standard | same 2.4 m | 3.31 m | 30.0 m | 14.8 m |
+| Standard | by satellites | 2.73 m | 23.6 m | 11.8 m |
+| Adaptive | same 2 m | 84.94 m | 1137 m | 557 m |
+| Adaptive | same 2.4 m | 96.48 m | 1136 m | 577 m |
+| Adaptive | by satellites | 2.81 m | 459 m | 202 m |
+| Robust | same 2 m | 2.37 m | 28.5 m | 19.3 m |
+| Robust | same 2.4 m | 2.42 m | 27.1 m | 19.0 m |
+| Robust | by satellites | 2.57 m | 22.6 m | 17.7 m |
+
+- **Large errors shrink, and satellite quality is the reason.** One larger size
+  for all fixes, covering the same share of errors, barely helps.
+- **Robust mode's median gets slightly worse**, mostly on Nagoya 2 and 3.
+- **The simplest mode now has the lowest RMSE.** Once poor fixes carry less
+  weight, accepting everything beats rejecting and restarting on that measure.
+- **Adaptive mode still gets lost** on all three Tokyo drives.
+- **The sizes are too small in Tokyo.** 80% of errors should be inside the claimed
+  bound; on Tokyo 2 and 3 only 62% and 37% are. Errors there share an offset of
+  about 2 m that the satellite count cannot show.
 
 ## Limitations
 
