@@ -27,6 +27,7 @@ common/                 shared code
   plotting.py, paths.py   figure helpers and repository paths
 stages/                 one folder per stage, each script runnable
 data/generated/stage07/ example datasets written by stage 7.2
+docs/                   the Stage 7 report
 results/                CSVs and figures, by stage
 tests/                  quick checks of the math and the filter
 ```
@@ -48,55 +49,33 @@ tests/                  quick checks of the math and the filter
 | 7.3.2 | One 5 s GPS outage in detail |
 | 7.3.3 | Outages of 0, 2, 5 and 10 s over 200 runs |
 | 7.3.4 | Slow drift, offsets, small outliers and noisier GPS over 100 runs |
+| 7.4 | Final evaluation of all modes on unseen data, and the report |
 
 Stage 7.3 reads the datasets written by 7.2. The other 7.3.x scripts simulate
-their own data. 7.3.3 takes 2 to 7 minutes and 7.3.4 about 4 minutes; the rest
+their own data. 7.3.3 takes 2 to 7 minutes and 7.3.4 and 7.4 up to 5 minutes; the rest
 take under a minute.
 
-## Stage 7 results
+## Final results
 
-Mean position RMSE. The three injected GPS outliers are 32 to 39 m.
+Mean position RMSE on 100 datasets that no earlier stage used (Stage 7.4). Raw GPS
+alone is off by 2.83 m, and the IMU alone drifts to 143 m.
 
-| Case | Standard | Adaptive | Robust |
+| Scenario | Standard | Adaptive | Robust |
 | --- | --- | --- | --- |
-| No outage (7.3.1) | 5.60 m | 2.24 m | 2.26 m |
-| 5 s outage, no outliers (7.3.3) | | 2.35 m | 2.45 m |
-| 10 s outage, no outliers (7.3.3) | | 3.09 m | 3.35 m |
-| 10 s outage, then an outlier (7.3.3) | | 22.04 m | 3.70 m |
-| Diverged runs in that last case | | 40 of 200 | 0 of 200 |
+| Normal GPS | 2.16 m | 2.16 m | 2.19 m |
+| Three large outliers | 5.62 m | 2.23 m | 2.29 m |
+| 10 s outage | 2.99 m | 2.99 m | 3.23 m |
+| 10 s outage ending on an outlier | 8.84 m | 22.07 m | 3.59 m |
+| Drift 1 m/s for 20 s | 7.31 m | 12.92 m | 8.88 m |
+| 15 m offset for 10 s | 7.20 m | 15.44 m | 7.88 m |
+| Runs that never recovered (all 8 scenarios) | 0 of 800 | 42 of 800 | 0 of 800 |
 
-**Why robust mode exists.** During a long outage the filter becomes so uncertain
-that an outlier can pass the statistical gate. The adaptive filter then trusts a
-wrong position and rejects almost every good fix that follows. Robust mode waits
-for two fixes to agree when uncertainty is large, and restarts from GPS after
-five rejections in a row.
+- **Robust** is the best choice when outages and large outliers are the main risk.
+- **Adaptive** can lock out good GPS for good after trusting one bad fix.
+- **No mode** notices slow GPS drift, and there the plain EKF does best.
 
-**What it costs.** The first fix after a long outage is usually held for one
-second, which is why robust mode is slightly worse in the outlier-free cases.
-
-### Subtle GPS faults (7.3.4)
-
-Mean position RMSE over the whole run, 100 runs per case:
-
-| Fault | Standard | Adaptive | Robust |
-| --- | --- | --- | --- |
-| None | 2.15 m | 2.15 m | 2.16 m |
-| Three 10 m outliers | 2.61 m | 2.48 m | 2.49 m |
-| Three 20 m outliers | 3.66 m | 2.22 m | 2.25 m |
-| Drift 0.5 m/s for 20 s | 4.07 m | 4.30 m | 4.24 m |
-| Drift 1 m/s for 20 s | 7.26 m | 12.69 m | 8.79 m |
-| Drift 2 m/s for 20 s | 14.10 m | 33.69 m | 18.29 m |
-| 15 m offset for 10 s | 7.28 m | 15.50 m | 7.94 m |
-| 4x noise for 20 s | 4.25 m | 9.32 m | 5.98 m |
-
-- **No mode detects slow drift.** The filter follows the GPS away from the true
-  position, and at 1 m/s only 2% of the drifting fixes are rejected.
-- **Gating makes sustained faults worse.** When GPS suddenly becomes correct
-  again, the good fixes look like outliers. The adaptive filter can stay locked
-  out; robust mode restarts after 5 rejections. The standard filter has no gate
-  and recovers fastest. If the drift fades out instead, all modes do equally well.
-- **Gating pays off for isolated outliers** of about 10 m or more. It misses most
-  10 m ones (17% rejected) and nearly all 5 m ones, which do little harm.
+The [Stage 7 report](docs/stage07_report.md) has the maths, consistency checks,
+failure analysis and full limitations.
 
 ## Limitations
 

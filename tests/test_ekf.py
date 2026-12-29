@@ -19,6 +19,7 @@ import stage07_2_sensor_simulation as sensor_sim
 import stage07_3_2_gps_outage as outage_test
 import stage07_3_4_gps_degradation as degradation
 import stage07_3_ekf as ekf
+import stage07_4_final_evaluation as final
 
 
 class SharedMath(unittest.TestCase):
@@ -112,6 +113,21 @@ class GpsFaults(unittest.TestCase):
         ratio = (bad["x"] - gps["x_true"]) / (gps["x"] - gps["x_true"])
         np.testing.assert_allclose(ratio[20:40], 4.0)
         np.testing.assert_allclose(np.delete(ratio, range(20, 40)), 1.0)
+
+
+class FinalEvaluation(unittest.TestCase):
+    def test_reproduces_saved_run(self):
+        """One dataset, rerun from scratch, must match the committed results."""
+        rows, _ = final.run_dataset(("straight", final.FIRST_SEED))
+        saved = {
+            (r["scenario"], r["mode"]): r["rmse_m"]
+            for r in degradation.read_csv(final.OUTPUT_DIR / "per_run_results.csv")
+            if r["seed"] == final.FIRST_SEED
+        }
+        self.assertEqual(len(rows), len(saved))
+        for row in rows:
+            self.assertAlmostEqual(
+                row["rmse_m"], saved[row["scenario"], row["mode"]], places=6)
 
 
 if __name__ == "__main__":
