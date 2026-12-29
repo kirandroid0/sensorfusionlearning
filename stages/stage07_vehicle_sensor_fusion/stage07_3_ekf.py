@@ -25,6 +25,7 @@ writes results/stage07/ekf/.
 import sys
 from math import cos, sin
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
@@ -66,18 +67,32 @@ MAX_SINGLE_FIX_JUMP = 10.0 * GPS_STD  # m; larger possible jumps need confirming
 MAX_CONFIRMATION_AGE = 3.0            # s; older fixes prove nothing
 LOCKOUT_REJECTIONS = 5                # consecutive rejections before a restart
 
-# Process noise that does not depend on the state.
-_Q_CONSTANT = np.diag([
-    0.0, 0.0, 0.0,
-    (GYRO_NOISE_STD * DT) ** 2,
-    ACCEL_BIAS_RW_STD**2 * DT,  # Random walks grow with time, hence DT, not DT^2.
-    GYRO_BIAS_RW_STD**2 * DT,
-])
+
+class ImuNoise(NamedTuple):
+    """IMU noise the filter assumes. The defaults are those of the simulation."""
+
+    accel: float = ACCEL_NOISE_STD              # m/s^2, per 100 Hz sample
+    gyro: float = GYRO_NOISE_STD                # rad/s, per 100 Hz sample
+    accel_bias_walk: float = ACCEL_BIAS_RW_STD  # m/s^2 per sqrt(s)
+    gyro_bias_walk: float = GYRO_BIAS_RW_STD    # rad/s per sqrt(s)
+
+    def constant_part(self):
+        """Process noise of one step that does not depend on the state."""
+        return np.diag([
+            0.0, 0.0, 0.0,
+            (self.gyro * DT) ** 2,
+            self.accel_bias_walk**2 * DT,  # Random walks grow with time, hence
+            self.gyro_bias_walk**2 * DT,   # DT and not DT^2.
+        ])
+
+
+SIMULATED_NOISE = ImuNoise()
 
 
 # -------------------- PREDICTION --------------------
 
-def predict(state, covariance, accel_measurement, gyro_measurement):
+def predict(state, covariance, accel_measurement, gyro_measurement,
+            accel_noise=ACCEL_NOISE_STD, Q_constant=SIMULATED_NOISE.constant_part()):
     """One 100 Hz prediction. Runs 6000 times per run, so it avoids small arrays."""
     x, y, v, heading, accel_bias, gyro_bias = state.tolist()
     accel = accel_measurement - accel_bias
@@ -100,12 +115,12 @@ def predict(state, covariance, accel_measurement, gyro_measurement):
     F[1, 2], F[1, 3], F[1, 4] = s * DT, distance * c, -s * half_dt2
     F[2, 4] = F[3, 5] = -DT
 
-    P = F @ covariance @ F.T + _Q_CONSTANT
+    P = F @ covariance @ F.T + Q_constant
 
     # Accelerometer noise enters x, y and v together: Q += g g^T.
-    gx = ACCEL_NOISE_STD * half_dt2 * c
-    gy = ACCEL_NOISE_STD * half_dt2 * s
-    gv = ACCEL_NOISE_STD * DT
+    gx = accel_noise * half_dt2 * c
+    gy = accel_noise * half_dt2 * s
+    gv = accel_noise * DT
     P[0, 0] += gx * gx
     P[1, 1] += gy * gy
     P[2, 2] += gv * gv
@@ -120,7 +135,7 @@ def predict(state, covariance, accel_measurement, gyro_measurement):
 
 # -------------------- PARKED CAR (STAGE 8.4) --------------------
 
-def hold_still(state, covariance):
+def hold_still(state, covariance, Q_constant):
     """
     One 100 Hz step for a parked car: speed is zero, nothing else moves.
 
@@ -132,8 +147,8 @@ def hold_still(state, covariance):
     P = covariance.copy()
     P[2, :] = P[:, 2] = 0.0
     P[2, 2] = PARKED_SPEED_STD**2
-    P[4, 4] += _Q_CONSTANT[4, 4]
-    P[5, 5] += _Q_CONSTANT[5, 5]
+    P[4, 4] += Q_constant[4, 4]
+    P[5, 5] += Q_constant[5, 5]
     return state, P
 
 
@@ -251,7 +266,7 @@ def initial_covariance(R):
 # -------------------- FILTER --------------------
 
 def run_filter(truth, imu, gps, mode, initial_motion=(INITIAL_SPEED, 0.0),
-               parked=None, gps_std=None):
+               parked=None, gps_std=None, imu_noise=SIMULATED_NOISE):
     """
     Run one mode over a dataset and return per-step histories.
 
@@ -263,6 +278,9 @@ def run_filter(truth, imu, gps, mode, initial_motion=(INITIAL_SPEED, 0.0),
 
     gps_std optionally gives each fix its own error size in metres, in place of
     GPS_STD for all of them (Stage 8.5).
+
+    imu_noise is the noise to expect from the IMU; a real one has its own
+    values (Stage 8.6).
     """
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}")
@@ -276,6 +294,7 @@ def run_filter(truth, imu, gps, mode, initial_motion=(INITIAL_SPEED, 0.0),
     restarted = np.zeros(n, dtype=bool)
     inflation = np.full(n, np.nan)
 
+    Q_constant = imu_noise.constant_part()
     # Plain floats index faster than NumPy scalars in the loop.
     accel = np.asarray(imu["accel_x"]).tolist()
     gyro = np.asarray(imu["gyro_z"]).tolist()
@@ -295,10 +314,11 @@ def run_filter(truth, imu, gps, mode, initial_motion=(INITIAL_SPEED, 0.0),
         # IMU sample k - 1 covers the interval from k - 1 to k.
         still = parked[k - 1]
         if still:
-            state, covariance = hold_still(state, covariance)
+            state, covariance = hold_still(state, covariance, Q_constant)
         else:
             state, covariance = predict(
-                state, covariance, accel[k - 1], gyro[k - 1])
+                state, covariance, accel[k - 1], gyro[k - 1],
+                imu_noise.accel, Q_constant)
 
         if k in fix_at:
             fix, R = fixes[fix_at[k]], noises[fix_at[k]]

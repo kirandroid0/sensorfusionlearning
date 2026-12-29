@@ -27,6 +27,7 @@ import stage08_2_gps_positions as real_gps
 import stage08_3_baseline_filter as real_filter
 import stage08_4_parked_heading as parked_stage
 import stage08_5_gps_quality as quality_stage
+import stage08_6_datasheet_noise as noise_stage
 
 
 class SharedMath(unittest.TestCase):
@@ -135,6 +136,28 @@ class FinalEvaluation(unittest.TestCase):
         for row in rows:
             self.assertAlmostEqual(
                 row["rmse_m"], saved[row["scenario"], row["mode"]], places=6)
+
+
+class DatasheetNoise(unittest.TestCase):
+    def test_conversion_matches_random_walk(self):
+        """
+        The datasheet states the white noise twice, as density and as random
+        walk. Integrating the filter's noise for an hour must give the latter.
+        """
+        noise = noise_stage.DATASHEET
+        per_root_hour = np.sqrt(ekf.DT * 3600.0)
+        self.assertAlmostEqual(np.degrees(noise.gyro) * per_root_hour, 0.2, delta=0.01)
+        self.assertAlmostEqual(noise.accel * per_root_hour, 0.009, delta=0.002)
+
+    def test_noise_reaches_the_covariance(self):
+        state = np.array([0.0, 0.0, 10.0, 0.3, 0.0, 0.0])
+        for noise in (ekf.SIMULATED_NOISE, noise_stage.DATASHEET):
+            _, P = ekf.predict(state, np.zeros((6, 6)), 0.0, 0.0, noise.accel,
+                               noise.constant_part())
+            self.assertAlmostEqual(np.sqrt(P[2, 2]) / (noise.accel * ekf.DT), 1.0)
+            self.assertAlmostEqual(np.sqrt(P[3, 3]) / (noise.gyro * ekf.DT), 1.0)
+            self.assertAlmostEqual(
+                np.sqrt(P[5, 5] / ekf.DT) / noise.gyro_bias_walk, 1.0)
 
 
 class ParkedCar(unittest.TestCase):

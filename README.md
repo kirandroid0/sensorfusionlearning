@@ -58,6 +58,7 @@ tests/                  quick checks of the math and the filter
 | 8.3 | The Stage 7 filter on real drives, unchanged: what breaks first? |
 | 8.4 | Detect stops from the IMU and hold heading and speed while parked |
 | 8.5 | Give each GPS fix its own error size, from its satellite quality |
+| 8.6 | Replace the simulated IMU noise with the real sensor's datasheet values |
 
 Stage 7.3 reads the datasets written by 7.2. The other 7.3.x scripts simulate
 their own data. 7.3.3 takes 2 to 7 minutes and 7.3.4 and 7.4 up to 5 minutes; the rest
@@ -193,6 +194,33 @@ Tokyo 1. Averages over the other four drives:
 - **The sizes are too small in Tokyo.** 80% of errors should be inside the claimed
   bound; on Tokyo 2 and 3 only 62% and 37% are. Errors there share an offset of
   about 2 m that the satellite count cannot show.
+
+Stage 8.6 replaces the simulated IMU noise with values from the
+[ADIS16505 datasheet](https://www.analog.com/media/en/technical-documentation/data-sheets/adis16505.pdf)
+(Rev. C). One printed column there is shifted by a line; the script explains how
+it was read. Averages over all six drives:
+
+| Mode | IMU noise | Median | 95% of errors below | RMSE |
+| --- | --- | --- | --- | --- |
+| Standard | simulated | 2.62 m | 27.2 m | 13.0 m |
+| Standard | datasheet, gyroscope only | 2.32 m | 20.0 m | 10.1 m |
+| Standard | datasheet, both | 6.67 m | 56.8 m | 24.4 m |
+| Robust | simulated | 2.36 m | 24.9 m | 16.3 m |
+| Robust | datasheet, gyroscope only | 2.18 m | 20.5 m | 14.3 m |
+| Robust | datasheet, both | 2.91 m | 26.8 m | 16.8 m |
+
+- **The gyroscope values help** standard and robust mode, whose typical heading
+  error while driving falls below 1 degree on every drive. Adaptive mode varies:
+  it recovers on Tokyo 3 but now gets lost on Nagoya 2.
+- **The accelerometer values hurt, because of hills.** The datasheet describes
+  the sensor alone, while gravity on a slope adds far more. Adaptive mode gets
+  lost on all six drives.
+- **Hills matter more than Stage 8.3 suggested.** With gravity removed using the
+  reference (`--level`), the full datasheet set is the best in every mode: the
+  95% error is 14.7 m standard, 12.9 m adaptive and 15.7 m robust. The large
+  simulated noise had been hiding this.
+- **The filter is overconfident.** With datasheet values the true position is
+  inside its 95% bound less than half of the time, even on a level road.
 
 ## Limitations
 
