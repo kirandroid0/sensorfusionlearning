@@ -24,10 +24,12 @@ common/                 shared code
   ekf_math.py             GPS update, covariance discretisation, helpers
   ekf_core.py             simulation and EKF for stages 1-3
   ekf_van_loan.py         simulation, EKF and GPS gating for stages 4-6
+  gnss.py                 GPS positions from raw satellite measurements
   plotting.py, paths.py   figure helpers and repository paths
 stages/                 one folder per stage, each script runnable
 data/generated/stage07/ example datasets written by stage 7.2
 data/raw/               downloaded datasets, not in Git
+data/processed/ppc/     GPS fixes computed in stage 8.2
 docs/                   the Stage 7 report
 results/                CSVs and figures, by stage
 tests/                  quick checks of the math and the filter
@@ -52,6 +54,7 @@ tests/                  quick checks of the math and the filter
 | 7.3.4 | Slow drift, offsets, small outliers and noisier GPS over 100 runs |
 | 7.4 | Final evaluation of all modes on unseen data, and the report |
 | 8.1 | Real car data: are the axes, units, clocks and noise what we assume? |
+| 8.2 | GPS positions computed from raw satellite data: how large are real errors? |
 
 Stage 7.3 reads the datasets written by 7.2. The other 7.3.x scripts simulate
 their own data. 7.3.3 takes 2 to 7 minutes and 7.3.4 and 7.4 up to 5 minutes; the rest
@@ -94,6 +97,25 @@ Stage 8.1 compared the IMU with the reference:
 - Scale, units and clocks are right.
 - Gravity is the main gap to the simulation. On slopes it adds up to 1.45 m/s² to
   the forward axis, which the planar filter would read as acceleration.
+
+Stage 8.2 computes a position every second from the raw GPS, Galileo and QZSS
+measurements (1 to 2 minutes for all drives) and compares it with the reference:
+
+| Drive | Seconds with a fix | Median error | 95% of errors below | Over 10 m |
+| --- | --- | --- | --- | --- |
+| Nagoya 1 | 95% | 1.1 m | 16.7 m | 6% |
+| Nagoya 2 | 98% | 1.2 m | 53.5 m | 22% |
+| Nagoya 3 | 99% | 2.4 m | 25.4 m | 26% |
+| Tokyo 1 | 86% | 2.0 m | 27.7 m | 15% |
+| Tokyo 2 | 94% | 2.1 m | 8.7 m | 4% |
+| Tokyo 3 | 94% | 2.6 m | 20.1 m | 10% |
+
+- Typical fixes are as good as the simulated ones. The bad ones are far worse,
+  up to 223 m.
+- The bad fixes depend on the view of the sky: 36% are over 10 m off with 6 or 7
+  satellites, and none with 13 or more.
+- Errors are not independent. Each is strongly related to the one before
+  (rank correlation 0.64 to 0.79), while a Kalman filter assumes no relation.
 
 ## Limitations
 

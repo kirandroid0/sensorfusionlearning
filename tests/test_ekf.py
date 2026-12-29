@@ -16,12 +16,14 @@ sys.path.insert(0, str(ROOT / "stages" / "stage08_real_vehicle_data"))
 
 import ekf_math
 import ekf_van_loan
+import gnss
 import stage07_2_sensor_simulation as sensor_sim
 import stage07_3_2_gps_outage as outage_test
 import stage07_3_4_gps_degradation as degradation
 import stage07_3_ekf as ekf
 import stage07_4_final_evaluation as final
 import stage08_1_data_check as real_data
+import stage08_2_gps_positions as real_gps
 
 
 class SharedMath(unittest.TestCase):
@@ -132,6 +134,70 @@ class FinalEvaluation(unittest.TestCase):
                 row["rmse_m"], saved[row["scenario"], row["mode"]], places=6)
 
 
+class GnssSolver(unittest.TestCase):
+    """Made-up satellites and exact ranges, so the right answer is known."""
+
+    TIME = 2325 * gnss.WEEK + 550_800.0
+    TRUTH = np.array([-3810241.849, 3567866.707, 3652891.021])
+    IONOSPHERE = {"A": [2.049e-08, 1.49e-08, -1.192e-07, -5.96e-08],
+                  "B": [1.311e+05, 1.311e+05, -1.966e+05, 0.0]}
+
+    def setUp(self):
+        self.ephemerides, self.observations = {}, {}
+        lat, lon, height = gnss.geodetic(self.TRUTH)
+        rotation = gnss.enu_rotation(lat, lon)
+        for number in range(48):
+            system = "GE"[number % 2]
+            name = f"{system}{number // 2 + 1:02d}"
+            eph = {"toc": self.TIME, "af": [1e-5 * number, 1e-11, 0.0],
+                   "crs": 10.0, "delta_n": 4e-9, "m0": 2.4 * number,
+                   "cuc": 1e-6, "e": 0.01, "cus": 1e-6, "sqrt_a": 5153.6,
+                   "toe": self.TIME - 600.0, "toe_week_s": 550_200.0,
+                   "cic": 1e-8, "omega0": 1.05 * (number % 6), "cis": 1e-8,
+                   "i0": 0.96, "crc": 200.0, "omega": 0.5, "omega_dot": -8e-9,
+                   "i_dot": 1e-10, "group_delay": 5e-9, "mu": gnss.MU[system]}
+            # Solve for the travel time, then add every modelled error.
+            travel = 0.07
+            for _ in range(6):
+                position, clock = gnss.satellite_state(eph, self.TIME - travel)
+                angle = gnss.EARTH_ROTATION * travel
+                x, y, z = position
+                seen = np.array([np.cos(angle) * x + np.sin(angle) * y,
+                                 -np.sin(angle) * x + np.cos(angle) * y, z])
+                distance = np.linalg.norm(seen - self.TRUTH)
+                travel = distance / gnss.LIGHT_SPEED
+            east, north, up = rotation @ (seen - self.TRUTH) / distance
+            if up < 0.3:
+                continue
+            delay = gnss.ionosphere_delay(
+                self.IONOSPHERE, lat, lon, np.arcsin(up), np.arctan2(east, north),
+                self.TIME) + gnss.troposphere_delay(lat, height, np.arcsin(up))
+            receiver_clock = 100.0 + 5.0 * (system == "E")
+            self.ephemerides[name] = [eph]
+            self.observations[name] = (
+                distance + delay + receiver_clock - gnss.LIGHT_SPEED * clock, 45.0)
+
+    def solve(self, **options):
+        return gnss.solve_position(
+            self.TIME, self.observations, self.ephemerides, self.IONOSPHERE,
+            self.TRUTH + [20_000.0, -15_000.0, 9_000.0], **options)
+
+    def test_recovers_known_position(self):
+        self.assertGreater(len(self.observations), 7)
+        fix = self.solve()
+        self.assertLess(np.linalg.norm(fix["position"] - self.TRUTH), 0.01)
+
+    def test_drops_reflected_signal(self):
+        name = next(iter(self.observations))
+        pseudorange, signal = self.observations[name]
+        self.observations[name] = (pseudorange + 80.0, signal)
+        kept = self.solve(exclude=False)
+        fix = self.solve()
+        self.assertGreater(np.linalg.norm(kept["position"] - self.TRUTH), 5.0)
+        self.assertEqual(fix["excluded"], 1)
+        self.assertLess(np.linalg.norm(fix["position"] - self.TRUTH), 0.01)
+
+
 @unittest.skipUnless((real_data.DATA_DIR / "nagoya").exists(),
                      "PPC dataset not downloaded")
 class RealData(unittest.TestCase):
@@ -143,6 +209,15 @@ class RealData(unittest.TestCase):
             self.assertAlmostEqual(row[key], 1.0, delta=0.03, msg=key)
         self.assertAlmostEqual(row["accel_z_at_rest"], 9.8, delta=0.05)
         self.assertEqual(row["clock_offset_s"], 0.0)
+
+    def test_gps_positions(self):
+        """Fixes with a good view of the sky must be close to the reference."""
+        fixes, epochs = real_gps.solve_drive(("nagoya/run3", True))
+        error = np.hypot(*real_gps.errors("nagoya/run3", fixes)[:, :2].T)
+        many = fixes[:, 7] >= 10
+        self.assertGreater(len(fixes) / epochs, 0.95)
+        self.assertGreater(many.sum(), 100)
+        self.assertLess(np.median(error[many]), 2.0)
 
 
 if __name__ == "__main__":

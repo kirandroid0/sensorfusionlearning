@@ -32,6 +32,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "common"))
 
 from ekf_math import wrap_angle
+from gnss import WEEK, enu_rotation
 from paths import RESULTS, ROOT
 
 # -------------------- CONFIGURATION --------------------
@@ -65,25 +66,27 @@ def load_drive(drive):
     One drive as (imu, reference), in SI units and raw sensor axes.
 
     Times start at zero. Reference positions are metres east and north of the
-    first point, on a plane touching the Earth there.
+    first point, on a plane touching the Earth there. "origin" and "rotation"
+    convert other Earth-centred positions to that plane, and "start" is the GPS
+    time of the first sample.
     """
     imu = read_table(DATA_DIR / drive / "imu.csv")
     ref = read_table(DATA_DIR / drive / "reference.csv")
     start = ref[0, 0]
 
-    lat, lon = np.radians(ref[0, 2:4])
-    offset = ref[:, 5:8] - ref[0, 5:8]
-    east = offset @ [-np.sin(lon), np.cos(lon), 0.0]
-    north = offset @ [-np.sin(lat) * np.cos(lon), -np.sin(lat) * np.sin(lon),
-                      np.cos(lat)]
+    # Origin and east-north-up directions of the local plane.
+    origin = ref[0, 5:8]
+    rotation = enu_rotation(*np.radians(ref[0, 2:4]))
+    east, north, up = rotation @ (ref[:, 5:8] - origin).T
     roll, pitch, compass = np.radians(ref[:, 8:11]).T
     return (
         {"time": imu[:, 0] - start, "accel": imu[:, 2:5],
          "gyro": np.radians(imu[:, 5:8])},
-        {"time": ref[:, 0] - start, "x": east, "y": north,
+        {"time": ref[:, 0] - start, "x": east, "y": north, "up": up,
          "vx": ref[:, 11], "vy": ref[:, 12],
          "heading": wrap_angle(np.pi / 2 - compass),
-         "roll": roll, "pitch": pitch},
+         "roll": roll, "pitch": pitch, "origin": origin, "rotation": rotation,
+         "start": ref[0, 1] * WEEK + start},
     )
 
 
