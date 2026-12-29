@@ -17,6 +17,7 @@ import ekf_math
 import ekf_van_loan
 import stage07_2_sensor_simulation as sensor_sim
 import stage07_3_2_gps_outage as outage_test
+import stage07_3_4_gps_degradation as degradation
 import stage07_3_ekf as ekf
 
 
@@ -88,6 +89,29 @@ class RobustMode(unittest.TestCase):
         self.assertEqual(result["gps_restart"].sum(), 1)
         offset = result["position_error"][-1, 0]
         self.assertAlmostEqual(offset, 200.0, delta=10.0)
+
+
+class GpsFaults(unittest.TestCase):
+    def test_injected_error_sizes(self):
+        """Faults must have the stated size and leave all other fixes alone."""
+        gps = sensor_sim.build_sensor_dataset("straight", 3)["gps"]
+        cases = {"No fault": {25: 0.0}, "Drift 1 m/s": {19: 0, 25: 5, 39: 19, 40: 0},
+                 "Drift 1 m/s and return": {25: 5, 30: 10, 35: 5, 40: 0},
+                 "Offset 15 m": {19: 0, 20: 15, 29: 15, 30: 0},
+                 "Outliers 10 m": {12: 10, 13: 0, 30: 10, 45: 10}}
+        for name, expected in cases.items():
+            bad = degradation.degrade(gps, name, 3)
+            size = np.hypot(bad["x"] - gps["x"], bad["y"] - gps["y"])
+            for time, value in expected.items():
+                self.assertAlmostEqual(size[time], value, places=9, msg=name)
+            np.testing.assert_array_equal(bad["outlier"], size > 1e-9)
+
+    def test_noise_scaling(self):
+        gps = sensor_sim.build_sensor_dataset("straight", 3)["gps"]
+        bad = degradation.degrade(gps, "Noise x4", 3)
+        ratio = (bad["x"] - gps["x_true"]) / (gps["x"] - gps["x_true"])
+        np.testing.assert_allclose(ratio[20:40], 4.0)
+        np.testing.assert_allclose(np.delete(ratio, range(20, 40)), 1.0)
 
 
 if __name__ == "__main__":
