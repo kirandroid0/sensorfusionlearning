@@ -24,6 +24,7 @@ import stage07_3_ekf as ekf
 import stage07_4_final_evaluation as final
 import stage08_1_data_check as real_data
 import stage08_2_gps_positions as real_gps
+import stage08_3_baseline_filter as real_filter
 
 
 class SharedMath(unittest.TestCase):
@@ -218,6 +219,17 @@ class RealData(unittest.TestCase):
         self.assertGreater(len(fixes) / epochs, 0.95)
         self.assertGreater(many.sum(), 100)
         self.assertLess(np.median(error[many]), 2.0)
+
+    def test_filter_inputs_line_up(self):
+        """Motion integrated from the IMU must follow the reference."""
+        truth, imu, gps, _ = real_filter.filter_inputs("nagoya/run3")
+        self.assertEqual(gps["time"][0], 0.0)
+        self.assertEqual(len(truth["x"]), len(imu["time"]))
+        # Heading over the first minute, after removing the gyro bias.
+        turned = np.cumsum(imu["gyro_z"][:6000] + np.radians(0.152)) * ekf.DT
+        actual = np.unwrap(truth["heading"][:6001])
+        self.assertLess(np.degrees(np.abs(
+            turned - (actual[1:] - actual[0]))).max(), 1.0)
 
 
 if __name__ == "__main__":

@@ -193,8 +193,13 @@ class RobustGate:
 
 # -------------------- FILTER --------------------
 
-def run_filter(truth, imu, gps, mode):
-    """Run one mode over a dataset and return per-step histories."""
+def run_filter(truth, imu, gps, mode, initial_motion=(INITIAL_SPEED, 0.0)):
+    """
+    Run one mode over a dataset and return per-step histories.
+
+    initial_motion is the assumed starting speed and heading. The default suits
+    the simulated drives; real ones start differently (Stage 8.3).
+    """
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}")
 
@@ -214,7 +219,7 @@ def run_filter(truth, imu, gps, mode):
     fix_at = {int(k): i for i, k in enumerate(np.rint(gps["time"] / DT))}
 
     # Position from the first fix; speed and heading are nominal guesses.
-    state = np.array([*fixes[0], INITIAL_SPEED, 0.0, 0.0, 0.0])
+    state = np.array([*fixes[0], *initial_motion, 0.0, 0.0])
     covariance = np.diag(INITIAL_VARIANCES)
     states[0], covariances[0] = state, covariance
     gate = RobustGate()

@@ -55,6 +55,7 @@ tests/                  quick checks of the math and the filter
 | 7.4 | Final evaluation of all modes on unseen data, and the report |
 | 8.1 | Real car data: are the axes, units, clocks and noise what we assume? |
 | 8.2 | GPS positions computed from raw satellite data: how large are real errors? |
+| 8.3 | The Stage 7 filter on real drives, unchanged: what breaks first? |
 
 Stage 7.3 reads the datasets written by 7.2. The other 7.3.x scripts simulate
 their own data. 7.3.3 takes 2 to 7 minutes and 7.3.4 and 7.4 up to 5 minutes; the rest
@@ -117,6 +118,34 @@ measurements (1 to 2 minutes for all drives) and compares it with the reference:
 - Errors are not independent. Each is strongly related to the one before
   (rank correlation 0.64 to 0.79), while a Kalman filter assumes no relation.
 
+Stage 8.3 runs the Stage 7 filter on these drives with no setting changed. Median
+position error, judged five times a second:
+
+| Drive | Raw GPS, last fix held | Standard | Adaptive | Robust |
+| --- | --- | --- | --- | --- |
+| Nagoya 1 | 1.47 m | 1.67 m | 40.89 m | 1.34 m |
+| Nagoya 2 | 1.94 m | 4.73 m | 73.71 m | 1.80 m |
+| Nagoya 3 | 4.22 m | 3.87 m | 8.34 m | 3.26 m |
+| Tokyo 1 | 4.12 m | 4.41 m | 185.57 m | 2.73 m |
+| Tokyo 2 | 2.72 m | 2.27 m | 2.40 m | 2.21 m |
+| Tokyo 3 | 3.18 m | 2.90 m | 3.38 m | 2.80 m |
+
+These runs were given the true starting speed and heading; the default start
+changes the standard and robust medians by at most 0.1 m.
+
+- **Adaptive mode fails on every drive.** It locks out good GPS and its 95% error
+  is at least 190 m.
+- **Robust mode is the best of the three, but the gain is small.** It helps
+  between fixes. At the fix times it is no better than raw GPS, and its worst
+  errors still exceed 200 m on four of the six drives.
+- **Bad GPS does most of the damage.** With ideal GPS on the same drives, robust
+  mode's 95% error, averaged over drives, falls from 35 m to 7 m. Removing gravity
+  only brings it to 32 m. Run with `--causes` to reproduce this.
+- **The filter loses its heading when the car is parked.** Nothing shows which way
+  a stationary car points, so GPS jitter turns the estimate. In robust mode the
+  typical heading error grows from 1 to 5 degrees when stopping to 8 to 68 when
+  driving off. The simulated car never stopped.
+
 ## Limitations
 
 These apply to the simulated stages (1 to 7).
@@ -130,4 +159,4 @@ These apply to the simulated stages (1 to 7).
   speed or a map, might catch it. Neither has been tried.
 - If GPS is consistently wrong for five or more fixes, robust mode will follow
   it. Two sources cannot show which one is at fault.
-- The filter has not been run on real vehicle data yet.
+- The car never stops, which hides the heading problem found in Stage 8.3.
