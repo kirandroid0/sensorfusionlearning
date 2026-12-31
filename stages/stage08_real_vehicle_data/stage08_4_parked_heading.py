@@ -68,9 +68,13 @@ def spread(values):
     return np.sqrt(np.maximum(variance, 0.0).sum(axis=1))
 
 
-def detect_parked(accel, gyro):
-    """True for each IMU sample at which the car has been still for a while."""
-    still = (spread(accel) < ACCEL_LIMIT) & (spread(gyro) < GYRO_LIMIT)
+def detect_parked(accel, gyro, gyro_limit=GYRO_LIMIT):
+    """
+    True for each IMU sample at which the car has been still for a while.
+
+    An IMU with a noisier gyroscope needs a higher gyro_limit (Stage 8.9).
+    """
+    still = (spread(accel) < ACCEL_LIMIT) & (spread(gyro) < gyro_limit)
     # Too little history at the start to decide: assume the car is moving.
     return np.concatenate((np.zeros(len(accel) - len(still), dtype=bool), still))
 

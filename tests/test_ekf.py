@@ -31,6 +31,7 @@ import stage08_5_gps_quality as quality_stage
 import stage08_6_datasheet_noise as noise_stage
 import stage08_7_slope as slope_stage
 import stage08_8_separate_causes as causes_stage
+import stage08_9_frozen_settings as frozen_stage
 
 
 class SharedMath(unittest.TestCase):
@@ -265,6 +266,35 @@ class SeparateCauses(unittest.TestCase):
                 run = runs[(row["drive"], row["mode"], *switches)]
                 for name in ("error_median_m", "error_95_m", "error_max_m"):
                     self.assertAlmostEqual(run[name], float(row[name]), places=6)
+
+
+class FrozenSettings(unittest.TestCase):
+    """The settings of the Hong Kong test; see docs/hong_kong_test_rules.md."""
+
+    def test_settings_are_unchanged(self):
+        for module, name, value in frozen_stage.FROZEN:
+            actual = getattr(module, name)
+            if isinstance(value, str):
+                self.assertEqual(actual, value)
+            else:
+                np.testing.assert_allclose(actual, value, rtol=1e-12, err_msg=name)
+        saved = np.loadtxt(quality_stage.OUTPUT_DIR / "model.csv", delimiter=",",
+                           skiprows=1)
+        np.testing.assert_allclose(saved[:3], frozen_stage.GPS_ERROR_MODEL, rtol=1e-9)
+        best = [f for f, on in zip(causes_stage.FIXES, frozen_stage.BEST_SET) if on]
+        self.assertEqual(best, ["parked_hold", "gps_quality", "gyro_noise", "slope"])
+
+    def test_values_stated_in_the_rules(self):
+        """These numbers are printed in the document."""
+        self.assertAlmostEqual(np.degrees(frozen_stage.XSENS_GYRO_LIMIT), 0.0885, 4)
+        self.assertAlmostEqual(np.degrees(frozen_stage.XSENS.gyro), 0.03 * 50**0.5, 9)
+        self.assertAlmostEqual(frozen_stage.XSENS.accel, 588.4e-6 * 50**0.5, 6)
+
+    def test_noise_spread_formula(self):
+        noise = np.random.default_rng(4).normal(0.0, 0.2, (100_000, 3))
+        measured = np.sqrt(np.mean(parked_stage.spread(noise) ** 2))
+        self.assertAlmostEqual(
+            frozen_stage.noise_spread(0.2) / measured, 1.0, delta=0.03)
 
 
 class ParkedCar(unittest.TestCase):

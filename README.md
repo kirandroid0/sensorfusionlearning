@@ -30,7 +30,7 @@ stages/                 one folder per stage, each script runnable
 data/generated/stage07/ example datasets written by stage 7.2
 data/raw/               downloaded datasets, not in Git
 data/processed/ppc/     GPS fixes computed in stage 8.2
-docs/                   the Stage 7 report
+docs/                   the Stage 7 report and the rules of the Hong Kong test
 results/                CSVs and figures, by stage
 tests/                  quick checks of the math and the filter
 ```
@@ -61,6 +61,7 @@ tests/                  quick checks of the math and the filter
 | 8.6 | Replace the simulated IMU noise with the real sensor's datasheet values |
 | 8.7 | Estimate the slope from the IMU and remove gravity from the accelerometer |
 | 8.8 | Switch the five fixes on and off in all 32 combinations to separate the causes |
+| 8.9 | Freeze all settings and write the rules for a test on new drives |
 
 Stage 7.3 reads the datasets written by 7.2. The other 7.3.x scripts simulate
 their own data. 7.3.3 takes 2 to 7 minutes and 7.3.4 and 7.4 up to 5 minutes; the rest
@@ -268,6 +269,17 @@ accelerometer noise.
   fixes, in every mode, as long as the slope comes from the IMU.
 - **The best set is the same in every mode**, but it was picked on these six
   drives, so it needs a test on new data.
+
+Stage 8.9 prepares that test, on UrbanNav Hong Kong: another city, car, IMU and GPS
+receiver. The [test rules](docs/hong_kong_test_rules.md) and all settings were fixed
+before downloading any of it. Only what describes the IMU changes, by its datasheet.
+In a rehearsal, noise was added to the six old drives to match the new IMU:
+
+- **The stop detector needs a higher limit.** The old one would find only 1 to 2% of
+  the stops, because the new gyroscope's noise alone exceeds it. Raised by the extra
+  noise that the datasheet predicts, it finds 77 to 94%, about as many as before.
+- **The best set still helps**, with 45% lower large errors in standard mode and 41%
+  in robust mode, on average over the drives it was chosen on.
 
 ## Limitations
 

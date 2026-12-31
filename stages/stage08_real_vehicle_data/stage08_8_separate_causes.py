@@ -84,13 +84,13 @@ def prepare(drive):
     return truth, imu, gps, start, parked[-n:], gravity
 
 
-def imu_noise(gyro, accel):
+def imu_noise(gyro, accel, datasheet=noise_stage.DATASHEET):
     """Datasheet values for the chosen sensors, simulated ones for the rest."""
     fields = [name for name, on in (
         ("gyro", gyro), ("gyro_bias_walk", gyro),
         ("accel", accel), ("accel_bias_walk", accel)) if on]
     return ekf.SIMULATED_NOISE._replace(
-        **{name: getattr(noise_stage.DATASHEET, name) for name in fields})
+        **{name: getattr(datasheet, name) for name in fields})
 
 
 def run_task(task):
