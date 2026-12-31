@@ -3,6 +3,7 @@ Fast checks of the math and the filter. Run from the repository root:
     python -m unittest discover tests
 """
 
+import csv
 import sys
 import unittest
 from pathlib import Path
@@ -29,6 +30,7 @@ import stage08_4_parked_heading as parked_stage
 import stage08_5_gps_quality as quality_stage
 import stage08_6_datasheet_noise as noise_stage
 import stage08_7_slope as slope_stage
+import stage08_8_separate_causes as causes_stage
 
 
 class SharedMath(unittest.TestCase):
@@ -200,6 +202,69 @@ class SlopeFromImu(unittest.TestCase):
         np.testing.assert_array_equal(
             slope_stage.gravity_in_car(accel, gyro, parked)[:400],
             slope_stage.gravity_in_car(accel[:400], gyro[:400], parked[:400]))
+
+
+class SeparateCauses(unittest.TestCase):
+    """The effect calculation, and the saved runs it is applied to."""
+
+    def test_known_effects_are_recovered(self):
+        """
+        Made-up errors: the hold always halves them, accelerometer noise doubles
+        them, but only without the slope. Drives differ in overall size.
+        """
+        rows = []
+        for number, drive in enumerate(real_data.DRIVES):
+            for combination in causes_stage.COMBINATIONS:
+                on = dict(zip(causes_stage.FIXES, combination))
+                error = (number + 1.0) * 0.5 ** on["parked_hold"]
+                if on["accel_noise"] and not on["slope"]:
+                    error *= 2.0
+                rows.append({"drive": drive, "mode": "robust", "e": error, **on})
+        table = causes_stage.log_errors(rows, "robust", "e")
+
+        def ratio(fix, **others):
+            return np.exp(causes_stage.effect(table, fix, **others))
+
+        np.testing.assert_allclose(ratio("parked_hold"), 0.5)
+        np.testing.assert_allclose(ratio("gps_quality"), 1.0)
+        np.testing.assert_allclose(ratio("accel_noise", slope=0), 2.0)
+        np.testing.assert_allclose(ratio("accel_noise", slope=1), 1.0)
+        np.testing.assert_allclose(ratio("slope", accel_noise=1), 0.5)
+        np.testing.assert_allclose(ratio("slope", accel_noise=0), 1.0)
+
+    def test_noise_switches(self):
+        noise = causes_stage.imu_noise
+        self.assertEqual(noise(0, 0), ekf.SIMULATED_NOISE)
+        self.assertEqual(noise(1, 0), noise_stage.VARIANTS["datasheet gyro only"])
+        self.assertEqual(noise(1, 1), noise_stage.DATASHEET)
+
+    def test_saved_runs_match_earlier_stages(self):
+        """
+        Every combination ran once, and those that Stages 8.3 to 8.7 had tried
+        give the same errors as they did then.
+        """
+        fixes = causes_stage.FIXES
+        runs = {(r["drive"], r["mode"], *(r[f] for f in fixes)): r
+                for r in causes_stage.load_runs()}
+        self.assertEqual(len(runs), 6 * 3 * 2 ** len(fixes))
+        earlier = (  # Folder, column and value, then the five switches.
+            ("baseline_filter", "start", "known", (0, 0, 0, 0, 0)),
+            ("parked_heading", "variant", "hold when parked", (1, 0, 0, 0, 0)),
+            ("gps_quality", "variant", "by satellites", (1, 1, 0, 0, 0)),
+            ("datasheet_noise", "variant", "datasheet gyro only", (1, 1, 1, 0, 0)),
+            ("datasheet_noise", "variant", "datasheet", (1, 1, 1, 1, 0)),
+            ("slope", "variant", "slope from IMU, gyro only", (1, 1, 1, 0, 1)),
+            ("slope", "variant", "slope from IMU", (1, 1, 1, 1, 1)),
+        )
+        for folder, column, value, switches in earlier:
+            path = causes_stage.RESULTS / "stage08" / folder / "summary.csv"
+            with path.open(newline="", encoding="utf-8") as file:
+                rows = [r for r in csv.DictReader(file) if r[column] == value]
+            self.assertEqual(len(rows), 18, folder)
+            for row in rows:
+                run = runs[(row["drive"], row["mode"], *switches)]
+                for name in ("error_median_m", "error_95_m", "error_max_m"):
+                    self.assertAlmostEqual(run[name], float(row[name]), places=6)
 
 
 class ParkedCar(unittest.TestCase):

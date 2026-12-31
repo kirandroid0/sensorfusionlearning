@@ -60,10 +60,11 @@ tests/                  quick checks of the math and the filter
 | 8.5 | Give each GPS fix its own error size, from its satellite quality |
 | 8.6 | Replace the simulated IMU noise with the real sensor's datasheet values |
 | 8.7 | Estimate the slope from the IMU and remove gravity from the accelerometer |
+| 8.8 | Switch the five fixes on and off in all 32 combinations to separate the causes |
 
 Stage 7.3 reads the datasets written by 7.2. The other 7.3.x scripts simulate
 their own data. 7.3.3 takes 2 to 7 minutes and 7.3.4 and 7.4 up to 5 minutes; the rest
-take under a minute.
+take under two minutes, except 8.8 with about 8.
 
 ## Final results
 
@@ -244,6 +245,29 @@ slope. Averages over all six drives, as median / 95% position error:
   practical choice keeps the large simulated noise for the accelerometer.
 - **With that choice adaptive mode works on five of the six drives.** It still
   gets lost on Tokyo 1.
+
+Stage 8.8 switches the five fixes on and off in all 32 combinations, 576 runs
+in all (about 8 minutes; `--analyse` repeats only the analysis). The table gives
+the change of the 95% error, as a geometric mean over the six drives, and in
+brackets how many drives improved. The best set is every fix except the
+accelerometer noise.
+
+| Fix | Standard, alone | Standard, in best set | Robust, alone | Robust, in best set |
+| --- | --- | --- | --- | --- |
+| Parked hold | -6% (2) | -11% (4) | -12% (5) | -17% (3) |
+| GPS quality | -2% (3) | -20% (6) | -11% (6) | -17% (4) |
+| Gyroscope noise | -38% (6) | -32% (6) | -10% (4) | -19% (5) |
+| Accelerometer noise | +267% (0) | +120% (0) | +16% (1) | +16% (1) |
+| Slope from IMU | +5% (1) | -4% (6) | -16% (5) | -10% (6) |
+
+- **One cause can hide another, but it depends on the filter.** In standard mode
+  the slope fix changes nothing while the accelerometer noise is large, and
+  removes 35% of the error once it is small (five of six drives). Robust mode
+  shows no such link, and adaptive mode varies too much between drives to tell.
+- **The accelerometer's datasheet noise hurts in every setting** of the other
+  fixes, in every mode, as long as the slope comes from the IMU.
+- **The best set is the same in every mode**, but it was picked on these six
+  drives, so it needs a test on new data.
 
 ## Limitations
 
