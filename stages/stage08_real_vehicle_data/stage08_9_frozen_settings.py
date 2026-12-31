@@ -83,6 +83,7 @@ FROZEN = (
     (gnss, "MIN_SIGNAL", 30.0),
     (gnss, "MAX_HDOP", 10.0),
     (gnss, "FALSE_ALARM", 1e-3),
+    (gnss, "MAX_EPHEMERIS_AGE", {"G": 7200.0, "J": 7200.0, "E": 14400.0}),
     # Filter
     (ekf, "DT", 0.01),
     (ekf, "GPS_STD", 2.0),

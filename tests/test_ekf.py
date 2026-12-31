@@ -274,8 +274,8 @@ class FrozenSettings(unittest.TestCase):
     def test_settings_are_unchanged(self):
         for module, name, value in frozen_stage.FROZEN:
             actual = getattr(module, name)
-            if isinstance(value, str):
-                self.assertEqual(actual, value)
+            if isinstance(value, (str, dict)):
+                self.assertEqual(actual, value, name)
             else:
                 np.testing.assert_allclose(actual, value, rtol=1e-12, err_msg=name)
         saved = np.loadtxt(quality_stage.OUTPUT_DIR / "model.csv", delimiter=",",

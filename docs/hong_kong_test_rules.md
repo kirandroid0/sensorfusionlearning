@@ -126,4 +126,22 @@ are; and the best set with the old detector limit.
 
 ## Changes
 
-None.
+### 31 December 2026, before any of the data was downloaded
+
+A review of the rules found four gaps. Where these points differ from the rules
+above, these points apply.
+
+1. **Smallest gain that counts (questions 1 and 2).** "Confirmed" also needs an
+   error at least 10% lower on average. Lower on every drive, but by less than 10%
+   on average, is "partly confirmed". Before, any gain, however small, would have
+   been enough.
+2. **Dropped drives.** With two drives left, a question judged by the table is at
+   best "partly confirmed", and only if both drives show the expected result;
+   otherwise it is "not confirmed". With one drive left, no question gets a verdict.
+3. **Holes in the reference.** Errors are judged only at points the reference
+   really has. It is never interpolated between points more than 1 s apart. The
+   filter runs on through a hole, but nothing is judged there. Each drive starts at
+   its first GPS fix that has a reference point at the same second.
+4. **One more frozen setting.** The greatest age of the satellite orbits, 2 hours
+   for GPS and QZSS and 4 hours for Galileo, was missing from `FROZEN`. Its value
+   has not changed.
