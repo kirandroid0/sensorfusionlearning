@@ -1,0 +1,6 @@
+# Xsens MTi 10-series (Stage 8.9).
+/**:
+  ros__parameters:
+    mode: robust               # standard, adaptive or robust
+    gyro_noise_density: 0.03   # deg/s/sqrt(Hz), from the datasheet
+    gyro_bias_stability: 18.0  # deg/h, from the datasheet

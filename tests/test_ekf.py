@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "common"))
 sys.path.insert(0, str(ROOT / "stages" / "stage07_vehicle_sensor_fusion"))
 sys.path.insert(0, str(ROOT / "stages" / "stage08_real_vehicle_data"))
+sys.path.insert(0, str(ROOT / "stages" / "stage09_ros2"))
 
 import ekf_math
 import ekf_van_loan
@@ -32,6 +33,7 @@ import stage08_6_datasheet_noise as noise_stage
 import stage08_7_slope as slope_stage
 import stage08_8_separate_causes as causes_stage
 import stage08_9_frozen_settings as frozen_stage
+import stage09_1_live_filter as live_stage
 
 
 class SharedMath(unittest.TestCase):
@@ -295,6 +297,108 @@ class FrozenSettings(unittest.TestCase):
         measured = np.sqrt(np.mean(parked_stage.spread(noise) ** 2))
         self.assertAlmostEqual(
             frozen_stage.noise_spread(0.2) / measured, 1.0, delta=0.03)
+
+
+class LiveFilter(unittest.TestCase):
+    """The filter fed one message at a time, on a car that stops and drives on."""
+
+    @classmethod
+    def setUpClass(cls):
+        rng = np.random.default_rng(9)
+        n = 6000
+        cls.time = np.arange(n) * ekf.DT
+        # Parked for 10 s, then away towards the north-east on a slight bend.
+        acceleration = np.where((cls.time > 10) & (cls.time < 16), 1.5, 0.0)
+        turn = np.where(cls.time > 35, 0.05, 0.0)
+        moving = cls.time > 10
+        speed = np.cumsum(acceleration) * ekf.DT
+        heading = 0.8 + np.cumsum(turn) * ekf.DT
+        cls.position = np.cumsum(np.column_stack(
+            (speed * np.cos(heading), speed * np.sin(heading))), axis=0) * ekf.DT
+        cls.accel = np.column_stack((acceleration, speed * turn, np.full(n, 9.8)))
+        cls.gyro = np.column_stack((np.zeros(n), np.zeros(n), turn))
+        cls.accel += rng.normal(0.0, 0.002, (n, 3)) + rng.normal(
+            0.0, 0.5, (n, 3)) * moving[:, None]
+        cls.gyro += rng.normal(0.0, 1e-4, (n, 3))
+        cls.fix_steps = np.arange(0, n, 100)
+        cls.fixes = cls.position[cls.fix_steps] + rng.normal(0.0, 1.0, (60, 2))
+
+    def run_live(self, delay=0, skip=(), motion=(0.0, 0.8), clock=0.0):
+        """Returns the filter, its states by step, and all fix reports."""
+        live = live_stage.LiveFilter(
+            "robust", ekf.SIMULATED_NOISE, initial_motion=motion)
+        states, reports = np.full((len(self.time), 6), np.nan), []
+        for k, time in enumerate(self.time + clock):
+            if k not in skip:
+                reports += live.add_imu(time, self.accel[k], self.gyro[k])
+            measured = k - delay
+            if measured >= 0 and measured % 100 == 0:
+                reports += live.add_fix(
+                    self.time[measured] + clock, self.fixes[measured // 100], 2.0)
+            if live.filter is not None:
+                states[k] = live.filter.state
+        return live, states, reports
+
+    def test_late_fixes_give_the_offline_result(self):
+        parked = parked_stage.detect_parked(self.accel, self.gyro)
+        gravity = slope_stage.gravity_in_car(self.accel, self.gyro, parked)
+        offline = ekf.run_filter(
+            {"x": self.position[:, 0], "y": self.position[:, 1]},
+            {"time": self.time, "accel_x": self.accel[:, 0] - gravity[:, 0],
+             "gyro_z": self.gyro[:, 2]},
+            {"time": self.time[self.fix_steps], "x": self.fixes[:, 0],
+             "y": self.fixes[:, 1]}, "robust", (0.0, 0.8), parked)["states"]
+        self.assertTrue(parked[500:900].all())
+        for delay in (0, 20, 80):
+            _, states, _ = self.run_live(delay)
+            # Just before each new fix, all earlier ones have come in.
+            np.testing.assert_array_equal(states[99::100], offline[99::100])
+
+    def test_finds_the_start_alone(self):
+        live, states, reports = self.run_live(motion=None)
+        first = next(r.time for r in reports if r.action == "start")
+        self.assertGreater(first, 10.0)  # Not while parked.
+        self.assertLess(first, 25.0)
+        error = np.hypot(*(states[-1000:, :2] - self.position[-1000:]).T)
+        self.assertLess(error.max(), 5.0)
+
+    def test_gaps_and_clock(self):
+        # A short gap is filled in; the clock's zero does not matter.
+        live, states, _ = self.run_live(skip=range(3000, 3020), clock=5000.0)
+        self.assertEqual((live.filled, live.resets), (20, 0))
+        self.assertLess(np.hypot(*(states[-1, :2] - self.position[-1])), 5.0)
+        # After a long one, the old position is worth nothing.
+        live, _, _ = self.run_live(skip=range(3000, 3200))
+        self.assertEqual(live.resets, 1)
+
+    def test_unusable_fixes(self):
+        live, _, _ = self.run_live()
+        now = live.time()
+        before = live.filter.state.copy()
+        self.assertEqual(live.add_fix(now - 5.0, (0.0, 0.0), 2.0)[0].action, "late")
+        self.assertEqual(live.add_fix(now + 15.0, (0.0, 0.0), 2.0)[0].action, "clock")
+        np.testing.assert_array_equal(live.filter.state, before)
+
+    def test_fix_waits_for_delayed_imu_samples(self):
+        live, _, _ = self.run_live()
+        now = live.time()
+        self.assertEqual(live.add_fix(now + 5.0, self.position[-1], 2.0), [])
+        reports = []
+        for k in range(1, 501):
+            reports += live.add_imu(now + k * ekf.DT, self.accel[-1], self.gyro[-1])
+            self.assertEqual(len(reports), k == 500)
+
+    def test_noise_from_the_datasheet(self):
+        """The same recipe as the Hong Kong rules, whichever way it is called."""
+        noise, limit = live_stage.gyro_settings(
+            frozen_stage.XSENS_GYRO_DENSITY, frozen_stage.XSENS_GYRO_BIAS_STABILITY)
+        self.assertEqual(noise.gyro, frozen_stage.XSENS.gyro)
+        self.assertAlmostEqual(limit, frozen_stage.XSENS_GYRO_LIMIT, places=12)
+
+    def test_earth_centred_inverts_geodetic(self):
+        place = np.radians(35.1), np.radians(136.9), 41.0
+        np.testing.assert_allclose(
+            gnss.geodetic(gnss.earth_centred(*place)), place, rtol=1e-9)
 
 
 class ParkedCar(unittest.TestCase):

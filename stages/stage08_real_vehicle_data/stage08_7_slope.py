@@ -70,39 +70,47 @@ OUTPUT_DIR = RESULTS / "stage08" / "slope"
 
 # -------------------- SLOPE ESTIMATE --------------------
 
-def gravity_in_car(accel, gyro, parked):
+class GravityTracker:
     """
-    What the accelerometer would read at each sample if the car did not move.
+    What the accelerometer would read if the car did not move, sample by sample.
 
-    Plain floats throughout: this loop runs up to 300 000 times per drive.
+    Plain floats throughout: this runs up to 300 000 times per drive.
     """
-    dt = drives.IMU_DT
-    fx, fy, fz = accel[0].tolist()
-    bx = by = bz = 0.0
-    seen = still = 0
-    output = np.empty_like(accel)
-    for k, ((ax, ay, az), (wx, wy, wz), stopped) in enumerate(
-            zip(accel.tolist(), gyro.tolist(), parked.tolist())):
+
+    def __init__(self, first_accel):
+        self.gravity = tuple(first_accel)
+        self.gyro_bias = (0.0, 0.0, 0.0)
+        self.seen = self.still = 0  # Parked samples: in memory, and in this stop.
+
+    def step(self, accel, gyro, stopped):
+        fx, fy, fz = self.gravity
+        bx, by, bz = self.gyro_bias
+        wx, wy, wz = gyro
         if stopped:
-            seen, still = min(seen + 1, BIAS_MEMORY), still + 1
-            gain = 1.0 / seen
-            bx += gain * (wx - bx)
-            by += gain * (wy - by)
-            bz += gain * (wz - bz)
-            gain = 1.0 / (GRAVITY_PRIOR + still)
-            fx += gain * (ax - fx)
-            fy += gain * (ay - fy)
-            fz += gain * (az - fz)
+            ax, ay, az = accel
+            self.seen, self.still = min(self.seen + 1, BIAS_MEMORY), self.still + 1
+            gain = 1.0 / self.seen
+            self.gyro_bias = (bx + gain * (wx - bx), by + gain * (wy - by),
+                              bz + gain * (wz - bz))
+            gain = 1.0 / (GRAVITY_PRIOR + self.still)
+            self.gravity = (fx + gain * (ax - fx), fy + gain * (ay - fy),
+                            fz + gain * (az - fz))
         else:
-            still = 0
-            if seen:  # Without a known bias, integrating would only add drift.
+            self.still = 0
+            if self.seen:  # Without a known bias, integrating would only add drift.
+                dt = drives.IMU_DT
                 px, py, pz = (wx - bx) * dt, (wy - by) * dt, (wz - bz) * dt
                 # f turns by minus the car's rotation: f -= rotation x f.
-                fx, fy, fz = (fx - (py * fz - pz * fy),
-                              fy - (pz * fx - px * fz),
-                              fz - (px * fy - py * fx))
-        output[k] = fx, fy, fz
-    return output
+                self.gravity = (fx - (py * fz - pz * fy), fy - (pz * fx - px * fz),
+                                fz - (px * fy - py * fx))
+        return self.gravity
+
+
+def gravity_in_car(accel, gyro, parked):
+    """GravityTracker over a whole recording."""
+    tracker = GravityTracker(accel[0].tolist())
+    return np.array([tracker.step(*sample) for sample in zip(
+        accel.tolist(), gyro.tolist(), parked.tolist())])
 
 
 def check_slope(drive):

@@ -27,7 +27,6 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from scipy.stats import spearmanr
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "common"))
 
@@ -95,6 +94,9 @@ def errors(drive, fixes):
 
 def similarity(error, time, lag):
     """Rank correlation of the east and north errors with those `lag` s later."""
+    # Imported here, so that the ROS 2 node (Stage 9) runs without SciPy.
+    from scipy.stats import spearmanr
+
     index = {round(t): i for i, t in enumerate(time)}
     pairs = [(i, index[round(t) + lag]) for i, t in enumerate(time)
              if round(t) + lag in index]

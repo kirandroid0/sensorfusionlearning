@@ -14,7 +14,6 @@ from datetime import datetime
 from math import atan2, cos, exp, floor, pi, sin, sqrt
 
 import numpy as np
-from scipy.stats import chi2
 
 LIGHT_SPEED = 299_792_458.0
 EARTH_ROTATION = 7.2921151467e-5   # rad/s
@@ -47,6 +46,14 @@ def geodetic(position):
         lat = atan2(z + ECCENTRICITY2 * n * sin(lat), p)
     n = SEMI_MAJOR / sqrt(1.0 - ECCENTRICITY2 * sin(lat) ** 2)
     return lat, atan2(y, x), p * cos(lat) + z * sin(lat) - SEMI_MAJOR**2 / n
+
+
+def earth_centred(lat, lon, height):
+    """Inverse of geodetic()."""
+    n = SEMI_MAJOR / sqrt(1.0 - ECCENTRICITY2 * sin(lat) ** 2)
+    return np.array([
+        (n + height) * cos(lat) * cos(lon), (n + height) * cos(lat) * sin(lon),
+        (n * (1.0 - ECCENTRICITY2) + height) * sin(lat)])
 
 
 def enu_rotation(lat, lon):
@@ -244,6 +251,9 @@ def solve_position(time, observations, ephemerides, ionosphere, guess,
     satellite that fits worst is dropped until the rest agree; this catches
     signals that reached the antenna by reflection.
     """
+    # Imported here, so that the ROS 2 node (Stage 9) runs without SciPy.
+    from scipy.stats import chi2
+
     satellites, positions, ranges = [], [], []
     for satellite, (pseudorange, signal) in observations.items():
         eph = pick_ephemeris(ephemerides, satellite, time)

@@ -5,7 +5,6 @@ State vector: [x, y, v, heading, accel_bias, gyro_bias]
 """
 
 import numpy as np
-from scipy.linalg import expm
 
 STATE_SIZE = 6
 IDENTITY = np.eye(STATE_SIZE)
@@ -115,6 +114,9 @@ def van_loan_reference(v, heading, dt, qc):
     Van Loan's general method. Slow, kept to explain and test discretise():
     exp([[Fc, W], [0, -Fc^T]] dt) = [[Phi, Qd Phi^-T], [0, Phi^-T]].
     """
+    # Only this check needs SciPy, so the ROS 2 node (Stage 9) runs without it.
+    from scipy.linalg import expm
+
     c, s = np.cos(heading), np.sin(heading)
     Fc = np.zeros((6, 6))
     Fc[0, 2], Fc[0, 3] = c, -v * s

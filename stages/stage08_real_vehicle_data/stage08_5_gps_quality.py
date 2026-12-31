@@ -37,8 +37,6 @@ from concurrent.futures import ProcessPoolExecutor
 import sys
 
 import numpy as np
-from scipy.optimize import linprog
-from scipy.sparse import csr_matrix, eye, hstack
 
 import stage08_1_data_check as drives
 import stage08_2_gps_positions as gps_stage
@@ -83,6 +81,10 @@ def fit_error_model(names=TUNING_DRIVES, coverage=COVERAGE):
     Quantile regression: unlike least squares, it aims at a bound that holds for
     the chosen share of the fixes, and single huge errors do not dominate it.
     """
+    # Imported here, so that the ROS 2 node (Stage 9) runs without SciPy.
+    from scipy.optimize import linprog
+    from scipy.sparse import csr_matrix, eye, hstack
+
     loaded = {name: gps_stage.load_fixes(name) for name in names}
     A = np.vstack([features(fixes) for fixes in loaded.values()])
     # For a 2D Gaussian error, this many sigma contain the chosen share.

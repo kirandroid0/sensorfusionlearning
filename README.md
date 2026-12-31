@@ -2,7 +2,8 @@
 
 A 2D vehicle localisation project built in stages, from a basic extended Kalman
 filter (EKF) to one that survives GPS outliers and outages. A 100 Hz IMU drives
-the prediction and 1 Hz GPS corrects it. Everything is simulated.
+the prediction and 1 Hz GPS corrects it. Stages 1 to 7 are simulated, Stage 8 uses
+real drives, and Stage 9 runs the filter live as a ROS 2 node.
 
 ## Setup
 
@@ -32,6 +33,7 @@ data/raw/               downloaded datasets, not in Git
 data/processed/ppc/     GPS fixes computed in stage 8.2
 docs/                   the Stage 7 report and the rules of the Hong Kong test
 results/                CSVs and figures, by stage
+ros2/                   ROS 2 workspace with the live node; see its README
 tests/                  quick checks of the math and the filter
 ```
 
@@ -62,6 +64,7 @@ tests/                  quick checks of the math and the filter
 | 8.7 | Estimate the slope from the IMU and remove gravity from the accelerometer |
 | 8.8 | Switch the five fixes on and off in all 32 combinations to separate the causes |
 | 8.9 | Freeze all settings and write the rules for a test on new drives |
+| 9.1 | Run the filter on live data: late GPS, gaps, and no given start |
 
 Stage 7.3 reads the datasets written by 7.2. The other 7.3.x scripts simulate
 their own data. 7.3.3 takes 2 to 7 minutes and 7.3.4 and 7.4 up to 5 minutes; the rest
@@ -280,6 +283,19 @@ In a rehearsal, noise was added to the six old drives to match the new IMU:
   noise that the datasheet predicts, it finds 77 to 94%, about as many as before.
 - **The best set still helps**, with 45% lower large errors in standard mode and 41%
   in robust mode, on average over the drives it was chosen on.
+
+## Live filter and ROS 2 node (Stage 9)
+
+Stage 9.1 feeds the best set of Stage 8.8 one sample at a time, as in a car. A late
+GPS fix is applied at the time it was measured, and the IMU samples since then are
+run again. The [ROS 2 node](ros2/README.md) is a thin layer on top.
+
+- **It gives the same result as the offline filter.** With the same start and GPS
+  0.2 s late, positions are identical on all six drives. What is known at the moment
+  itself, before the late fix arrives, has a 95% error at most 0.7 m larger.
+- **It can start without the reference.** It waits until five fixes in a row lie on
+  a straight line at driving speed, which took 20 to 148 s. From there its errors
+  are nearly those of the filter that was given the start.
 
 ## Limitations
 

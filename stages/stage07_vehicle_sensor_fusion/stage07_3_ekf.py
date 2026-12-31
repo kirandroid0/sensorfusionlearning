@@ -265,6 +265,70 @@ def initial_covariance(R):
 
 # -------------------- FILTER --------------------
 
+class Filter:
+    """
+    The filter one step at a time, for recorded drives and for live use alike.
+
+    It starts on a GPS fix with noise R. initial_motion is speed and heading.
+    """
+
+    def __init__(self, fix, R, mode, initial_motion, imu_noise):
+        if mode not in MODES:
+            raise ValueError(f"mode must be one of {MODES}")
+        self.mode = mode
+        self.accel_noise = imu_noise.accel
+        self.Q_constant = imu_noise.constant_part()
+        self.state = np.array([*fix, *initial_motion, 0.0, 0.0])
+        self.covariance = initial_covariance(R)
+        self.gate = RobustGate(R)
+
+    def advance(self, accel, gyro, still):
+        """Move one step on, with the IMU sample that covers it."""
+        if still:
+            self.state, self.covariance = hold_still(
+                self.state, self.covariance, self.Q_constant)
+        else:
+            self.state, self.covariance = predict(
+                self.state, self.covariance, accel, gyro,
+                self.accel_noise, self.Q_constant)
+
+    def use_fix(self, time, fix, R, still):
+        """
+        Treat one GPS fix; time counts from the start of the filter.
+
+        Returns what was done with it, its NIS and the noise multiplier.
+        """
+        state, covariance = self.state, self.covariance
+        innovation, _, nis = innovation_statistics(state, covariance, fix, R)
+        if self.mode == "standard":
+            action = "accept"
+        elif self.mode == "adaptive":
+            action = "accept" if nis < HARD_REJECTION_GATE else "reject"
+        else:
+            action = self.gate.assess(
+                time, fix, innovation, R, nis, state, covariance)
+
+        inflation = 1.0
+        if action == "accept":
+            if self.mode != "standard":
+                inflation = adaptive_inflation(nis)
+            if still:
+                state, covariance = position_correction(
+                    state, covariance, fix, R, inflation)
+            else:
+                state, covariance = gps_correction(
+                    state, covariance, fix, R * inflation)
+            self.gate.note_accepted(time, fix - state[:2], R)
+        elif action == "restart":
+            state, covariance = self.gate.restart()
+            if still:
+                # GPS jitter says nothing about heading: only move the car.
+                state[2:] = self.state[2:]
+                covariance[2:, 2:] = self.covariance[2:, 2:]
+        self.state, self.covariance = state, covariance
+        return action, nis, inflation
+
+
 def run_filter(truth, imu, gps, mode, initial_motion=(INITIAL_SPEED, 0.0),
                parked=None, gps_std=None, imu_noise=SIMULATED_NOISE):
     """
@@ -282,9 +346,6 @@ def run_filter(truth, imu, gps, mode, initial_motion=(INITIAL_SPEED, 0.0),
     imu_noise is the noise to expect from the IMU; a real one has its own
     values (Stage 8.6).
     """
-    if mode not in MODES:
-        raise ValueError(f"mode must be one of {MODES}")
-
     n = len(imu["time"])
     states = np.zeros((n, STATE_SIZE))
     covariances = np.zeros((n, STATE_SIZE, STATE_SIZE))
@@ -294,7 +355,6 @@ def run_filter(truth, imu, gps, mode, initial_motion=(INITIAL_SPEED, 0.0),
     restarted = np.zeros(n, dtype=bool)
     inflation = np.full(n, np.nan)
 
-    Q_constant = imu_noise.constant_part()
     # Plain floats index faster than NumPy scalars in the loop.
     accel = np.asarray(imu["accel_x"]).tolist()
     gyro = np.asarray(imu["gyro_z"]).tolist()
@@ -305,60 +365,23 @@ def run_filter(truth, imu, gps, mode, initial_motion=(INITIAL_SPEED, 0.0),
     fix_at = {int(k): i for i, k in enumerate(np.rint(gps["time"] / DT))}
 
     # Position from the first fix; speed and heading are nominal guesses.
-    state = np.array([*fixes[0], *initial_motion, 0.0, 0.0])
-    covariance = initial_covariance(noises[0])
-    states[0], covariances[0] = state, covariance
-    gate = RobustGate(noises[0])
+    ekf = Filter(fixes[0], noises[0], mode, initial_motion, imu_noise)
+    states[0], covariances[0] = ekf.state, ekf.covariance
 
     for k in range(1, n):
         # IMU sample k - 1 covers the interval from k - 1 to k.
         still = parked[k - 1]
-        if still:
-            state, covariance = hold_still(state, covariance, Q_constant)
-        else:
-            state, covariance = predict(
-                state, covariance, accel[k - 1], gyro[k - 1],
-                imu_noise.accel, Q_constant)
+        ekf.advance(accel[k - 1], gyro[k - 1], still)
 
         if k in fix_at:
-            fix, R = fixes[fix_at[k]], noises[fix_at[k]]
-            innovation, _, nis = innovation_statistics(
-                state, covariance, fix, R
-            )
-            if mode == "standard":
-                action = "accept"
-            elif mode == "adaptive":
-                action = "accept" if nis < HARD_REJECTION_GATE else "reject"
-            else:
-                action = gate.assess(
-                    k * DT, fix, innovation, R, nis, state, covariance
-                )
-
-            nis_values[k] = nis
-            inflation[k] = 1.0
-            if action == "accept":
-                if mode != "standard":
-                    inflation[k] = adaptive_inflation(nis)
-                if still:
-                    state, covariance = position_correction(
-                        state, covariance, fix, R, inflation[k])
-                else:
-                    state, covariance = gps_correction(
-                        state, covariance, fix, R * inflation[k])
-                gate.note_accepted(k * DT, fix - state[:2], R)
-            elif action == "restart":
-                held_state, held_covariance = state, covariance
-                state, covariance = gate.restart()
-                if still:
-                    # GPS jitter says nothing about heading: only move the car.
-                    state[2:] = held_state[2:]
-                    covariance[2:, 2:] = held_covariance[2:, 2:]
-
+            i = fix_at[k]
+            action, nis_values[k], inflation[k] = ekf.use_fix(
+                k * DT, fixes[i], noises[i], still)
             accepted[k] = action in ("accept", "restart")
             held[k] = action == "hold"
             restarted[k] = action == "restart"
 
-        states[k], covariances[k] = state, covariance
+        states[k], covariances[k] = ekf.state, ekf.covariance
 
     position_error = states[:, :2] - np.column_stack((truth["x"], truth["y"]))
     return {

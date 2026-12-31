@@ -1,0 +1,48 @@
+# Blue: the filter. Green: the true path.
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Global Options:
+    Fixed Frame: map
+    Background Color: 252; 252; 251
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid (50 m)
+      Enabled: true
+      Cell Size: 50
+      Plane Cell Count: 100
+      Color: 200; 200; 196
+    - Class: rviz_default_plugins/Odometry
+      Name: True path
+      Enabled: true
+      Topic: {Value: /reference/odometry}
+      Shape: {Value: Arrow, Color: 27; 175; 122, Shaft Length: 4, Shaft Radius: 1, Head Length: 3, Head Radius: 2.5}
+      Position Tolerance: 3
+      Angle Tolerance: 0.3
+      Keep: 5000
+      Covariance: {Value: false}
+    - Class: rviz_default_plugins/Odometry
+      Name: Filter
+      Enabled: true
+      Topic: {Value: /odometry/filtered}
+      Shape: {Value: Arrow, Color: 42; 120; 214, Shaft Length: 4, Shaft Radius: 1, Head Length: 3, Head Radius: 2.5}
+      Position Tolerance: 3
+      Angle Tolerance: 0.3
+      Keep: 5000
+      Covariance: {Value: false}
+    - Class: rviz_default_plugins/TF
+      Name: Car
+      Enabled: true
+      Marker Scale: 20
+  Views:
+    Current:
+      Class: rviz_default_plugins/TopDownOrtho
+      Scale: 2
+      Target Frame: base_link
+  Tools:
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Measure
+Window Geometry:
+  Width: 1200
+  Height: 800
