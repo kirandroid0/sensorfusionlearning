@@ -66,6 +66,7 @@ tests/                  quick checks of the math and the filter
 | 8.9 | Freeze all settings and write the rules for a test on new drives |
 | 8.10 | Read the Hong Kong data and check it against its reference |
 | 8.11 | The frozen test on Hong Kong, with verdicts by the rules |
+| 8.12 | Why the best set failed on Hong Kong, after the fact |
 | 9.1 | Run the filter on live data: late GPS, gaps, and no given start |
 
 Stage 7.3 reads the datasets written by 7.2. The other 7.3.x scripts simulate
@@ -313,8 +314,34 @@ inside its own 95% bound 33% of the time in robust mode and 14% in standard mode
 The stop detector found only 4 to 6% of the time spent standing still, with no false
 alarms. The parked hold and the slope estimate both depend on it, so they were tested
 with very few detected stops. In robust mode the slope fix raised the 95% error of the
-best set on all three drives. Whether the missed stops are the reason has not been tested.
+best set on all three drives.
 Giving Harsh-Urban-1 its earlier IMU data changed little (99.3 m to 98.4 m, robust).
+
+Stage 8.12 looks for the cause. It was done **after seeing the result** and changes no
+verdict. Parts of the input are replaced by the truth, with all settings left frozen.
+95% error, geometric mean over the three drives:
+
+| Run | Standard | Robust |
+| --- | --- | --- |
+| No fixes | 51.6 m | 64.0 m |
+| Best set, as tested | 73.5 m | 72.1 m |
+| Best set without the slope fix | 55.3 m | 42.2 m |
+| Best set, true stops | 33.7 m | 32.1 m |
+| Best set, ideal GPS and true stops | 3.1 m | 5.0 m |
+
+- **The missed stops are the main cause.** Given the true stops, the best set beats no
+  fixes on every drive in both modes. This is an upper limit: no detector is perfect.
+- **Why they were missed:** at a stop this car shakes sideways by 0.37 to 0.39 m/s², against
+  0.02 in Nagoya and 0.17 to 0.25 in Tokyo. The detector's accelerometer signal is then
+  0.019 to 0.020, just over its limit of 0.015. The limit for the gyroscope, adapted from
+  the datasheet, is also too tight: on its own it passes only about half the time.
+- **Why that hurts:** between stops the slope estimate drifts. Its error reached 0.7 to
+  1.7 m/s², while ignoring the slope costs 0.1 to 0.4.
+- **Adaptive mode** loses the car on two of the three drives even with the true stops.
+- **GPS causes most of what is left.** The error sizes fitted in Japan are too small here.
+
+A detector that copes with this vibration must be tested on new drives: these three have
+now been looked at.
 
 ## Live filter and ROS 2 node (Stage 9)
 

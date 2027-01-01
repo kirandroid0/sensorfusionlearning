@@ -36,6 +36,7 @@ import stage08_8_separate_causes as causes_stage
 import stage08_9_frozen_settings as frozen_stage
 import stage08_10_hong_kong_data as hong_kong
 import stage08_11_hong_kong_test as frozen_test
+import stage08_12_hong_kong_causes as hong_kong_causes
 import stage09_1_live_filter as live_stage
 
 
@@ -342,6 +343,12 @@ class HongKongTest(unittest.TestCase):
             ("5", "robust"): "not confirmed", ("5", "standard"): "confirmed"})
         self.assertAlmostEqual(found["1", "robust"]["average"], 0.72)
         self.assertAlmostEqual(found["4", "standard"]["deep"], 0.5)
+
+    def test_true_stops_need_both_neighbours(self):
+        speed = np.array([5.0, 0.0, 0.0, 0.0, 5.0, 0.0])
+        ref = {"time": np.arange(6.0), "vx": speed, "vy": np.zeros(6)}
+        stopped = hong_kong_causes.true_stops(0.01 * np.arange(501), ref)
+        np.testing.assert_array_equal(np.flatnonzero(stopped), np.arange(100, 300))
 
     def test_mean_of_four_samples(self):
         """A ramp keeps its value at the grid times, also with a slow clock."""
