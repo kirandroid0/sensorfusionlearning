@@ -22,6 +22,8 @@ What it showed:
 - With the true stops and nothing else changed, the best set beats no fixes on all
   three drives in standard and robust mode. Adaptive mode still loses the car.
 - Poor GPS causes most of the remaining error.
+- Keeping the last GPS fix, with no filter, has a 95% error of 49 m (geometric mean).
+  The best set as tested is worse than that, and with the true stops it is better.
 
 Outputs in results/stage08/hong_kong_causes/: runs.csv, detector.csv, inputs.csv
 """
@@ -147,7 +149,7 @@ def check_detector(drive):
 
 def check_inputs(drive):
     """Errors of the slope estimate while moving, and of the GPS error sizes."""
-    truth, _, gps, _, _, _, sizes = frozen_test.prepare(
+    truth, imu, gps, start, _, _, sizes = frozen_test.prepare(
         drive, frozen_stage.XSENS_GYRO_LIMIT, False)
     _, ref = hong_kong.load_drive(drive)
     true = drives.GRAVITY * np.sin(ref["pitch"])
@@ -171,6 +173,12 @@ def check_inputs(drive):
     for name, size in (("nominal", ekf.GPS_STD), ("fitted", sizes)):
         row[f"gps_inside_95_{name}"] = float(
             np.mean((error / size) ** 2 <= baseline.CHI2_95_2D))
+    # No filter at all: keep each fix until the next one, judged at the same moments.
+    k = baseline.judged_steps(imu["time"], start, hong_kong.REFERENCE_DT)
+    last = np.searchsorted(gps["time"], imu["time"][k] + 1e-6, side="right") - 1
+    held = np.hypot(gps["x"][last] - truth["x"][k], gps["y"][last] - truth["y"][k])
+    row["held_gps_median_m"] = float(np.median(held))
+    row["held_gps_95_m"] = float(np.percentile(held, 95))
     return row
 
 

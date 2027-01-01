@@ -54,4 +54,17 @@ ros2 run vehicle_localisation localisation_node --ros-args \
 - The covariance in each GPS message decides how far that fix is trusted, limited to
   1 to 50 m. Many receivers are too optimistic in streets with tall buildings.
 
+## What was checked
+
+Stage 9.1 feeds the best set of Stage 8.8 one sample at a time, as in a car. A late
+GPS fix is applied at the time it was measured, and the IMU samples since then are
+run again.
+
+- **It gives the same result as the offline filter.** With the same start and GPS
+  0.2 s late, positions are identical on all six drives. What is known at the moment
+  itself, before the late fix arrives, has a 95% error at most 0.7 m larger.
+- **It can start without the reference.** It waits until five fixes in a row lie on
+  a straight line at driving speed, which took 20 to 148 s. From there its errors
+  are nearly those of the filter that was given the start.
+
 It has only been run on recorded drives, not on a car.
