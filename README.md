@@ -1,9 +1,12 @@
-# GPS + IMU Sensor Fusion
+# Standstill: GPS + IMU sensor fusion
 
 How well can a car know where it is from one GPS position a second and a motion
 sensor (IMU)? This project builds an extended Kalman filter in Python from the
 ground up, tests it in simulation and on nine real drives in three cities, and runs it
 live as a ROS 2 node.
+
+The name comes from the main finding: in a new city the filter failed mostly because it
+did not notice when the car stood still.
 
 ## Main result
 
