@@ -295,7 +295,26 @@ are right on all three drives. GPS is harder there than in Japan:
 | Deep-Urban-1 | 74% | 3.3 m | 27.1 m |
 | Harsh-Urban-1 | 83% | 8.1 m | 60.3 m |
 
-Stage 8.11 is the test itself. Its code is written, and it has not been run yet.
+Stage 8.11 is the test itself, run once with the settings and rules fixed beforehand.
+**The best set from Japan did not carry over.** Ratios below 1 mean a lower 95% error:
+
+| Question | Mode | Average | Medium | Deep | Harsh | Verdict |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1. Best set against no fixes | robust | 1.13 | 0.72 | 2.27 | 0.87 | not confirmed |
+| 2. Best set against no fixes | standard | 1.42 | 3.65 | 0.75 | 1.05 | not confirmed |
+| 3. Datasheet accelerometer noise does harm | robust | 0.97 | 1.24 | 0.87 | 0.83 | not confirmed |
+| 3. Datasheet accelerometer noise does harm | standard | 7.06 | 2.49 | 19.80 | 7.13 | confirmed |
+| 4. Slope fix hardly depends on that noise | robust | 0.87 | 0.91 | 0.81 | 0.91 | confirmed |
+| 4. Slope fix gains more with that noise | standard | 2.05 | 1.58 | 1.93 | 2.83 | not confirmed |
+
+Question 5, whether the filter is too sure of itself, is confirmed: the true position is
+inside its own 95% bound 33% of the time in robust mode and 14% in standard mode.
+
+The stop detector found only 4 to 6% of the time spent standing still, with no false
+alarms. The parked hold and the slope estimate both depend on it, so they were tested
+with very few detected stops. In robust mode the slope fix raised the 95% error of the
+best set on all three drives. Whether the missed stops are the reason has not been tested.
+Giving Harsh-Urban-1 its earlier IMU data changed little (99.3 m to 98.4 m, robust).
 
 ## Live filter and ROS 2 node (Stage 9)
 
