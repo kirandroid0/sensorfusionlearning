@@ -11,6 +11,7 @@ Galileo. Follows the GPS interface specification IS-GPS-200 and RINEX 3.04.
 """
 
 from datetime import datetime
+import gzip
 from math import atan2, cos, exp, floor, pi, sin, sqrt
 
 import numpy as np
@@ -80,7 +81,8 @@ def read_navigation(path):
         return float(text.replace("D", "E")) if text.strip() else 0.0
 
     ephemerides, ionosphere = {}, {}
-    with open(path, encoding="ascii", errors="replace") as file:
+    opener = gzip.open if str(path).endswith(".gz") else open
+    with opener(path, "rt", encoding="ascii", errors="replace") as file:
         for line in file:
             if "IONOSPHERIC CORR" in line and line[:4] in ("GPSA", "GPSB"):
                 ionosphere[line[3]] = [
@@ -118,9 +120,13 @@ def read_navigation(path):
     return ephemerides, ionosphere
 
 
-def read_observations(path, interval=1.0):
+def read_observations(path, interval=1.0, tolerance=1e-4):
     """
     Yield (time, {satellite: (pseudorange, signal strength)}) every `interval` s.
+
+    Some receivers stamp their epochs a few milliseconds off; a larger tolerance
+    accepts those. The time is always the receiver's own, never rounded, because
+    a satellite moves about 4 m in a millisecond.
     """
     columns = {}
     with open(path, encoding="ascii", errors="replace") as file:
@@ -146,7 +152,7 @@ def read_observations(path, interval=1.0):
             count = int(line[32:35])
             # Flags above 1 mark events rather than measurements.
             wanted = (int(line[31]) <= 1
-                      and abs(time / interval - round(time / interval)) < 1e-4)
+                      and abs(time - interval * round(time / interval)) < tolerance)
             satellites = {}
             for _ in range(count):
                 row = next(file)

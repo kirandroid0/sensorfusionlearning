@@ -145,3 +145,29 @@ above, these points apply.
 4. **One more frozen setting.** The greatest age of the satellite orbits, 2 hours
    for GPS and QZSS and 4 hours for Galileo, was missing from `FROZEN`. Its value
    has not changed.
+
+### 1 January 2027, after the download and before any filter run
+
+The data was downloaded and checked against the reference (Stage 8.10), and the GPS
+errors were seen. No filter had run on it. All three drives are kept. Reading the
+files needed four decisions that the rules left open:
+
+1. **Exact satellite times.** The receiver's epochs are up to 6 ms off the whole
+   second, in which a satellite moves over 20 m. The position is solved at the exact
+   time; only the finished fix counts as that second.
+2. **Ionosphere.** The merged orbit files (`BRDC00WRD_R`) leave out the GPS
+   ionosphere coefficients that the solver needs. They come from the header of
+   another merged IGS file of the same day, `BRDM00DLR_S`.
+3. **Harsh-Urban-1 starts while moving.** Its IMU began 7.5 minutes before the
+   reference. "The part with a reference" is applied to the IMU too, so the slope
+   and gyroscope bias estimates get no head start.
+4. **Clock.** The IMU is 10 ms late on all three drives. That is one sample, and it is
+   left as it is.
+
+One report is added, without a verdict: the best set on Harsh-Urban-1 in all three
+modes, with the earlier 7.5 minutes of IMU data given to the stop detector and the
+slope estimate. It shows what point 3 costs. It cannot change any verdict, whatever
+it shows.
+
+The code that runs the test and decides the verdicts (Stage 8.11) was also written
+before the first run.

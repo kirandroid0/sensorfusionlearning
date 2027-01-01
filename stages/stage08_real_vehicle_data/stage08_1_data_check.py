@@ -105,19 +105,25 @@ def window_mean(signal, starts, length):
     return (total[starts + length] - total[starts]) / length
 
 
-def stops(speed):
+def stops(speed, dt=REFERENCE_DT):
     """Index ranges of the reference where the car stands still long enough."""
     still = np.concatenate(([0], (speed < STOPPED_SPEED).astype(int), [0]))
     edges = np.flatnonzero(np.diff(still))
-    margin = 5  # Drop 1 s at each end, while the suspension settles.
+    margin = round(1.0 / dt)  # Drop 1 s at each end, while the suspension settles.
     return [(a + margin, b - margin) for a, b in zip(edges[::2], edges[1::2])
-            if (b - a - 2 * margin) * REFERENCE_DT >= MIN_STOP]
+            if (b - a - 2 * margin) * dt >= MIN_STOP]
 
 
 def check_drive(drive):
-    imu, ref = load_drive(drive)
+    return check_signals(drive, *load_drive(drive))
+
+
+def check_signals(drive, imu, ref, dt=REFERENCE_DT):
+    """Compare an IMU with a reference sampled every `dt` seconds."""
+    steps = round(dt / IMU_DT)
+    window = round(WINDOW * REFERENCE_DT / dt)
     if not (np.allclose(np.diff(imu["time"]), IMU_DT, atol=1e-6)
-            and np.allclose(np.diff(ref["time"]), REFERENCE_DT, atol=1e-6)
+            and np.allclose(np.diff(ref["time"]), dt, atol=1e-6)
             and abs(imu["time"][0]) < 1e-6):
         raise ValueError(f"{drive}: unexpected gaps or clock offset.")
 
@@ -130,19 +136,19 @@ def check_drive(drive):
     # Over a window, the mean of a rate equals the change of its integral, so
     # IMU means can be compared with reference differences directly. The window
     # starts leave room to slide the IMU by MAX_LAG at both ends.
-    first = np.arange(WINDOW, len(speed) - 2 * WINDOW)
-    span = WINDOW * REFERENCE_DT
-    change = lambda signal: (signal[first + WINDOW] - signal[first]) / span
+    first = np.arange(window, len(speed) - 2 * window)
+    span = window * dt
+    change = lambda signal: (signal[first + window] - signal[first]) / span
     middle = lambda signal: 0.5 * (signal[1:] + signal[:-1])
-    average = lambda signal: window_mean(middle(signal), first, WINDOW)
+    average = lambda signal: window_mean(middle(signal), first, window)
     imu_mean = lambda signal, shift=0: window_mean(
-        signal, first * STEPS + shift, WINDOW * STEPS)
+        signal, first * steps + shift, window * steps)
 
     heading = np.unwrap(ref["heading"])
     yaw_rate = change(heading)
     accel_forward = change(forward)
     accel_left = window_mean(
-        middle(forward) * np.diff(heading) / REFERENCE_DT, first, WINDOW)
+        middle(forward) * np.diff(heading) / dt, first, window)
     ones = np.ones(len(first))
 
     # Clock offset: slide the gyro against the reference yaw rate.
@@ -161,7 +167,7 @@ def check_drive(drive):
         imu_mean(imu["accel"][:, 1]))
 
     # Noise and slow bias change, from the stops.
-    windows = [slice(a * STEPS, b * STEPS) for a, b in stops(speed)]
+    windows = [slice(a * steps, b * steps) for a, b in stops(speed, dt)]
     noise = lambda signal: float(np.sqrt(np.mean(
         [np.var(np.diff(signal[w])) / 2 for w in windows])))
     gyro_at_stops = [np.mean(imu["gyro"][w, 2]) for w in windows]
@@ -169,7 +175,7 @@ def check_drive(drive):
     return {
         "drive": drive,
         "duration_min": ref["time"][-1] / 60,
-        "distance_km": float(np.sum(speed) * REFERENCE_DT / 1000),
+        "distance_km": float(np.sum(speed) * dt / 1000),
         "max_speed_mps": float(speed.max()),
         "stopped_fraction": float(np.mean(speed < STOPPED_SPEED)),
         "long_stops": len(windows),
@@ -194,8 +200,8 @@ def check_drive(drive):
             GRAVITY * np.max(np.abs(np.sin(ref["pitch"])))),
         "slip_velocity_rms_mps": float(np.sqrt(np.mean(left[moving] ** 2))),
         "velocity_vs_position_rms_m": float(np.sqrt(np.mean(
-            (np.diff(ref["x"]) - middle(ref["vx"]) * REFERENCE_DT) ** 2
-            + (np.diff(ref["y"]) - middle(ref["vy"]) * REFERENCE_DT) ** 2))),
+            (np.diff(ref["x"]) - middle(ref["vx"]) * dt) ** 2
+            + (np.diff(ref["y"]) - middle(ref["vy"]) * dt) ** 2))),
     }
 
 

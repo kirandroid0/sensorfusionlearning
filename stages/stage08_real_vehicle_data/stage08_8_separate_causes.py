@@ -130,12 +130,12 @@ def load_runs():
 
 # -------------------- EFFECTS --------------------
 
-def log_errors(rows, mode, metric):
+def log_errors(rows, mode, metric, names=drives.DRIVES):
     """Log error as an array [drive, fix 1 off/on, ..., fix 5 off/on]."""
-    table = np.full((len(drives.DRIVES),) + (2,) * len(FIXES), np.nan)
+    table = np.full((len(names),) + (2,) * len(FIXES), np.nan)
     for r in rows:
         if r["mode"] == mode:
-            table[(drives.DRIVES.index(r["drive"]),
+            table[(names.index(r["drive"]),
                    *(r[fix] for fix in FIXES))] = np.log(r[metric])
     return table
 

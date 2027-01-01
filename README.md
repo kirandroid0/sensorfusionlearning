@@ -64,6 +64,8 @@ tests/                  quick checks of the math and the filter
 | 8.7 | Estimate the slope from the IMU and remove gravity from the accelerometer |
 | 8.8 | Switch the five fixes on and off in all 32 combinations to separate the causes |
 | 8.9 | Freeze all settings and write the rules for a test on new drives |
+| 8.10 | Read the Hong Kong data and check it against its reference |
+| 8.11 | The frozen test on Hong Kong, with verdicts by the rules |
 | 9.1 | Run the filter on live data: late GPS, gaps, and no given start |
 
 Stage 7.3 reads the datasets written by 7.2. The other 7.3.x scripts simulate
@@ -283,6 +285,17 @@ In a rehearsal, noise was added to the six old drives to match the new IMU:
   noise that the datasheet predicts, it finds 77 to 94%, about as many as before.
 - **The best set still helps**, with 45% lower large errors in standard mode and 41%
   in robust mode, on average over the drives it was chosen on.
+
+Stage 8.10 reads that data and repeats the checks of Stage 8.1. Axes, units and clocks
+are right on all three drives. GPS is harder there than in Japan:
+
+| Drive | Seconds with a fix | Median error | 95% of errors below |
+| --- | --- | --- | --- |
+| Medium-Urban-1 | 86% | 4.5 m | 26.1 m |
+| Deep-Urban-1 | 74% | 3.3 m | 27.1 m |
+| Harsh-Urban-1 | 83% | 8.1 m | 60.3 m |
+
+Stage 8.11 is the test itself. Its code is written, and it has not been run yet.
 
 ## Live filter and ROS 2 node (Stage 9)
 

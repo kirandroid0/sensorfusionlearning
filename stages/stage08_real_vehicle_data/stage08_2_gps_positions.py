@@ -51,12 +51,17 @@ def solve_drive(task):
     drive, exclude = task
     _, ref = drives.load_drive(drive)
     folder = drives.DATA_DIR / drive
-    ephemerides, ionosphere = gnss.read_navigation(folder / "base.nav")
+    return solve_file(folder / "rover.obs", *gnss.read_navigation(folder / "base.nav"),
+                      ref, exclude)
+
+
+def solve_file(path, ephemerides, ionosphere, ref, exclude=True, tolerance=1e-4):
+    """Fixes from one observation file, one row per fix, and the epochs read."""
     # A deliberately rough start (10 km steps), so no reference leaks in.
     guess = np.round(ref["origin"], -4)
 
     fixes, epochs = [], 0
-    for time, satellites in gnss.read_observations(folder / "rover.obs"):
+    for time, satellites in gnss.read_observations(path, tolerance=tolerance):
         epochs += 1
         fix = gnss.solve_position(
             time, satellites, ephemerides, ionosphere, guess, exclude)
@@ -75,9 +80,18 @@ def fix_path(drive):
 
 
 def load_fixes(drive):
+    return read_fixes(fix_path(drive))
+
+
+def read_fixes(path):
     """Saved fixes as a dictionary of columns."""
-    table = np.loadtxt(fix_path(drive), delimiter=",", skiprows=1)
-    return dict(zip(FIELDS, table.T))
+    return dict(zip(FIELDS, np.loadtxt(path, delimiter=",", skiprows=1).T))
+
+
+def save_fixes(path, fixes):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    np.savetxt(path, fixes, delimiter=",", comments="", header=",".join(FIELDS),
+               fmt=["%.1f"] + ["%.3f"] * 6 + ["%d", "%d", "%.2f", "%d"])
 
 
 # -------------------- EVALUATION --------------------
@@ -233,14 +247,11 @@ def main():
     with ProcessPoolExecutor(max_workers=WORKERS) as pool:
         solved = dict(zip(tasks, pool.map(solve_drive, tasks)))
 
-    FIX_DIR.mkdir(parents=True, exist_ok=True)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     rows = []
     for drive in drives.DRIVES:
         fixes, epochs = solved[drive, True]
-        np.savetxt(fix_path(drive), fixes, delimiter=",", comments="",
-                   header=",".join(FIELDS),
-                   fmt=["%.1f"] + ["%.3f"] * 6 + ["%d", "%d", "%.2f", "%d"])
+        save_fixes(fix_path(drive), fixes)
         rows.append(summarise(drive, fixes, epochs, solved[drive, False][0]))
 
     solutions = {drive: solved[drive, True][0] for drive in drives.DRIVES}

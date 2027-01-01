@@ -5,6 +5,7 @@ Fast checks of the math and the filter. Run from the repository root:
 
 import csv
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -33,6 +34,8 @@ import stage08_6_datasheet_noise as noise_stage
 import stage08_7_slope as slope_stage
 import stage08_8_separate_causes as causes_stage
 import stage08_9_frozen_settings as frozen_stage
+import stage08_10_hong_kong_data as hong_kong
+import stage08_11_hong_kong_test as frozen_test
 import stage09_1_live_filter as live_stage
 
 
@@ -297,6 +300,87 @@ class FrozenSettings(unittest.TestCase):
         measured = np.sqrt(np.mean(parked_stage.spread(noise) ** 2))
         self.assertAlmostEqual(
             frozen_stage.noise_spread(0.2) / measured, 1.0, delta=0.03)
+
+
+class HongKongTest(unittest.TestCase):
+    """The reader and the verdicts of docs/hong_kong_test_rules.md."""
+
+    def test_verdict_table(self):
+        cases = (
+            ((0.5, 0.8, 0.95), 0.9, "confirmed"),
+            ((0.95, 0.96, 0.97), 0.9, "partly confirmed"),   # Too small a gain
+            ((0.95, 0.96, 0.97), 1.0, "confirmed"),
+            ((0.5, 0.8, 1.1), 0.9, "partly confirmed"),
+            ((0.9, 0.9, 2.0), 0.9, "not confirmed"),         # Worse on average
+            ((0.5, 1.1, 1.1), 0.9, "not confirmed"),
+            ((0.5, 0.5), 0.9, "partly confirmed"),           # A drive was dropped
+            ((0.1, 1.1), 0.9, "not confirmed"),
+            ((0.5,), 0.9, "no verdict"),
+        )
+        for ratios, gain, expected in cases:
+            self.assertEqual(frozen_test.verdict(np.log(ratios), gain), expected, ratios)
+
+    def test_answers_follow_the_questions(self):
+        """Made-up errors with known effects must give the matching verdicts."""
+        def error(mode, on):
+            slope = (0.5 if on["accel_noise"] else 1.0) if mode == "standard" else 0.9
+            return 30.0 * (slope if on["slope"] else 1.0) * (
+                0.8 if on["gyro_noise"] else 1.0) * (3.0 if on["accel_noise"] else 1.0)
+        rows = []
+        for drive in hong_kong.DRIVES:
+            for mode in ekf.MODES:
+                for combination in causes_stage.COMBINATIONS:
+                    on = dict(zip(causes_stage.FIXES, combination))
+                    rows.append({"drive": drive, "mode": mode, **on,
+                                 "error_95_m": error(mode, on),
+                                 "inside_own_95": 0.95 if mode == "robust" else 0.6})
+        found = {(a["question"], a["mode"]): a for a in frozen_test.answer(rows)}
+        self.assertEqual({key: a["verdict"] for key, a in found.items()}, {
+            ("1", "robust"): "confirmed", ("2", "standard"): "confirmed",
+            ("3", "robust"): "confirmed", ("3", "standard"): "confirmed",
+            ("4", "robust"): "confirmed", ("4", "standard"): "confirmed",
+            ("5", "robust"): "not confirmed", ("5", "standard"): "confirmed"})
+        self.assertAlmostEqual(found["1", "robust"]["average"], 0.72)
+        self.assertAlmostEqual(found["4", "standard"]["deep"], 0.5)
+
+    def test_mean_of_four_samples(self):
+        """A ramp keeps its value at the grid times, also with a slow clock."""
+        stamps = -0.05 + 0.0025001 * np.arange(1000)
+        grid = 0.01 * np.arange(200)
+        mean = hong_kong.to_100_hz(stamps, np.column_stack((stamps, -stamps)), grid)
+        np.testing.assert_allclose(mean[:, 0], grid, atol=0.0013)
+        np.testing.assert_allclose(mean[:, 1], -mean[:, 0], atol=1e-12)
+
+    def test_epochs_keep_their_exact_time(self):
+        header = ("G    2 C1C S1C".ljust(60) + "SYS / # / OBS TYPES\n"
+                  + " " * 60 + "END OF HEADER\n")
+        epoch = lambda s: f"> 2021  5 17  2 33 {s:10.7f}  0  1\nG09  24787911.239          40.000\n"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "test.obs"
+            path.write_text(header + epoch(13.006) + epoch(13.2) + epoch(13.998))
+            read = lambda **options: [t % 60 for t, _ in gnss.read_observations(
+                path, **options)]
+            self.assertEqual(read(), [])
+            np.testing.assert_allclose(read(tolerance=0.05), (13.006, 13.998), atol=1e-6)
+
+    @unittest.skipUnless((hong_kong.DATA_DIR / "harsh").exists(), "no UrbanNav data")
+    def test_lead_in_only_adds_earlier_samples(self):
+        usual, ref = hong_kong.load_drive("harsh")
+        longer, same_ref = hong_kong.load_drive("harsh", lead_in=True)
+        n = len(usual["time"])
+        self.assertAlmostEqual(-longer["time"][0], 452.6, delta=0.1)
+        for key in usual:
+            np.testing.assert_allclose(longer[key][-n:], usual[key], atol=1e-9)
+        np.testing.assert_array_equal(same_ref["x"], ref["x"])
+
+    @unittest.skipUnless((hong_kong.DATA_DIR / "medium").exists(), "no UrbanNav data")
+    def test_imu_matches_reference(self):
+        row = real_data.check_signals(
+            "medium", *hong_kong.load_drive("medium"), hong_kong.REFERENCE_DT)
+        for key in ("gyro_z_per_yaw_rate", "accel_x_per_forward", "accel_y_per_left"):
+            self.assertAlmostEqual(row[key], 1.0, delta=0.02)
+        self.assertLessEqual(abs(row["clock_offset_s"]), 0.02)
+        self.assertAlmostEqual(row["accel_z_at_rest"], 9.79, delta=0.02)
 
 
 class LiveFilter(unittest.TestCase):

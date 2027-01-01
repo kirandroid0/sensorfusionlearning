@@ -61,14 +61,18 @@ OUTPUT_DIR = RESULTS / "stage08" / "baseline_filter"
 # -------------------- DATA --------------------
 
 def filter_inputs(drive):
-    """
-    A drive in the form run_filter expects, starting at the first GPS fix.
-
-    The reference is interpolated from 5 Hz to the IMU's 100 Hz; errors are only
-    ever judged at the original 5 Hz points.
-    """
+    """A drive of Stage 8.1 in the form run_filter expects."""
     imu, ref = drives.load_drive(drive)
-    fixes = gps_stage.load_fixes(drive)
+    return align(imu, ref, gps_stage.load_fixes(drive))
+
+
+def align(imu, ref, fixes):
+    """
+    Recordings in the form run_filter expects, starting at the first GPS fix.
+
+    The reference is interpolated to the IMU's 100 Hz; errors are only ever
+    judged at its original points.
+    """
     first = round(fixes["time_s"][0] / drives.IMU_DT)
     time = imu["time"][first:]
     start = time[0]
@@ -99,10 +103,10 @@ def error_summary(error):
     }
 
 
-def judged_steps(time, start):
-    """Filter steps that fall on the reference's 5 Hz points."""
+def judged_steps(time, start, dt=drives.REFERENCE_DT):
+    """Filter steps that fall on the points of a reference sampled every dt."""
     k = np.rint((time + start) / drives.IMU_DT).astype(int)
-    return np.flatnonzero(k % drives.STEPS == 0)
+    return np.flatnonzero(k % round(dt / drives.IMU_DT) == 0)
 
 
 def replace_effects(cause, drive, truth, imu, gps):
@@ -132,9 +136,9 @@ def run_task(task):
     return {"drive": drive, "mode": mode, "start": start_kind, **row}, history
 
 
-def evaluate(truth, imu, gps, start, result):
+def evaluate(truth, imu, gps, start, result, dt=drives.REFERENCE_DT):
     """Error figures of one run, and its (time, heading error, speed)."""
-    k = judged_steps(imu["time"], start)
+    k = judged_steps(imu["time"], start, dt)
     offset = result["position_error"][k]
     error = np.hypot(offset[:, 0], offset[:, 1])
     P = result["covariances"][k][:, :2, :2]
@@ -145,7 +149,7 @@ def evaluate(truth, imu, gps, start, result):
         result["states"][k, 3] - truth["heading"][k])))
 
     # Heading error as the car comes to rest and just before it drives off.
-    parked = [(a, b) for a, b in drives.stops(speed)
+    parked = [(a, b) for a, b in drives.stops(speed, dt)
               if np.any(speed[:a] > drives.MOVING_SPEED)]
 
     fix = np.rint(gps["time"] / ekf.DT).astype(int)
