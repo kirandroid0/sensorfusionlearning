@@ -1,0 +1,19 @@
+drive,used_for_tuning,detector,standing_s,standing_found,moving_s,moving_called_standing_s,fastest_wrong_call_m_s
+nagoya/run1,True,Doppler,696,0.9870689655172413,768,0,0.0
+nagoya/run1,True,IMU (Stage 8.4),696,0.9080459770114943,768,0,0.0
+nagoya/run1,True,Either,696,0.9956896551724138,768,0,0.0
+nagoya/run2,False,Doppler,1022,0.99706457925636,789,0,0.0
+nagoya/run2,False,IMU (Stage 8.4),1022,0.8992172211350293,789,1,0.5525450207901615
+nagoya/run2,False,Either,1022,0.9990215264187867,789,1,0.5525450207901615
+nagoya/run3,False,Doppler,414,0.9951690821256038,595,0,0.0
+nagoya/run3,False,IMU (Stage 8.4),414,0.8888888888888888,595,0,0.0
+nagoya/run3,False,Either,414,1.0,595,0,0.0
+tokyo/run1,True,Doppler,787,0.8157560355781448,1506,0,0.0
+tokyo/run1,True,IMU (Stage 8.4),787,0.9351969504447268,1506,0,0.0
+tokyo/run1,True,Either,787,0.9923761118170267,1506,0,0.0
+tokyo/run2,False,Doppler,637,0.8916797488226059,1135,0,0.0
+tokyo/run2,False,IMU (Stage 8.4),637,0.7315541601255887,1135,0,0.0
+tokyo/run2,False,Either,637,0.9466248037676609,1135,0,0.0
+tokyo/run3,False,Doppler,1095,0.9296803652968036,1847,0,0.0
+tokyo/run3,False,IMU (Stage 8.4),1095,0.8018264840182648,1847,0,0.0
+tokyo/run3,False,Either,1095,0.9808219178082191,1847,0,0.0

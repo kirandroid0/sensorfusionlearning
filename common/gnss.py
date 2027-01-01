@@ -34,6 +34,9 @@ MIN_SIGNAL = 30.0                  # dB-Hz
 MAX_HDOP = 10.0
 FALSE_ALARM = 1e-3                 # For the test that the residuals make sense.
 
+L1_WAVELENGTH = LIGHT_SPEED / 1_575.42e6  # m; the same for Galileo's E1
+DOPPLER_SIGMA = 1.0 * L1_WAVELENGTH       # m/s at the zenith, for 1 Hz
+
 
 # -------------------- COORDINATES --------------------
 
@@ -120,13 +123,15 @@ def read_navigation(path):
     return ephemerides, ionosphere
 
 
-def read_observations(path, interval=1.0, tolerance=1e-4):
+def read_observations(path, interval=1.0, tolerance=1e-4, field="C1C"):
     """
     Yield (time, {satellite: (pseudorange, signal strength)}) every `interval` s.
 
     Some receivers stamp their epochs a few milliseconds off; a larger tolerance
     accepts those. The time is always the receiver's own, never rounded, because
     a satellite moves about 4 m in a millisecond.
+
+    With field="D1C" the Doppler shift (Hz) takes the place of the pseudorange.
     """
     columns = {}
     with open(path, encoding="ascii", errors="replace") as file:
@@ -143,7 +148,7 @@ def read_observations(path, interval=1.0, tolerance=1e-4):
                 break
         for system in SYSTEMS:
             if system in types:
-                columns[system] = (3 + 16 * types[system].index("C1C"),
+                columns[system] = (3 + 16 * types[system].index(field),
                                    3 + 16 * types[system].index("S1C"))
         for line in file:
             if line[0] != ">":
@@ -351,5 +356,82 @@ def solve_position(time, observations, ephemerides, ionosphere, guess,
         "satellites": int(np.sum(use)),
         "excluded": int(np.sum(~usable)),
         "hdop": hdop,
+        "consistent": bool(consistent),
+    }
+
+
+# -------------------- VELOCITY --------------------
+
+def static_range(eph, time, position):
+    """Distance to a receiver that does not move, minus the satellite's clock."""
+    travel = 0.075
+    for _ in range(3):
+        (x, y, z), clock = satellite_state(eph, time - travel)
+        angle = EARTH_ROTATION * travel
+        line = np.array([cos(angle) * x + sin(angle) * y,
+                         -sin(angle) * x + cos(angle) * y, z]) - position
+        distance = np.linalg.norm(line)
+        travel = distance / LIGHT_SPEED
+    return distance - LIGHT_SPEED * clock, line / distance
+
+
+def solve_velocity(time, observations, ephemerides, position, exclude=True):
+    """
+    Velocity from one epoch of Doppler shifts, or None without enough satellites.
+
+    The Doppler shift tells how fast the distance to a satellite changes. What
+    the satellite's own motion does not explain comes from the receiver: its
+    velocity and the drift of its clock. `position` may be wrong by a few hundred
+    metres, which changes the result by some centimetres per second. The worst
+    satellite is dropped until the rest agree, as in solve_position().
+    """
+    from scipy.stats import chi2
+
+    lines, rates = [], []
+    rotation = enu_rotation(*geodetic(position)[:2])
+    for satellite, (doppler, signal) in observations.items():
+        eph = pick_ephemeris(ephemerides, satellite, time)
+        if eph is None or signal < MIN_SIGNAL:
+            continue
+        line = static_range(eph, time, position)[1]
+        if rotation[2] @ line <= sin(MIN_ELEVATION):
+            continue
+        expected = (static_range(eph, time + 0.5, position)[0]
+                    - static_range(eph, time - 0.5, position)[0])
+        lines.append(line)
+        rates.append(-doppler * L1_WAVELENGTH - expected)
+    if len(rates) < 4:
+        return None
+
+    lines, rates = np.array(lines) @ rotation.T, np.array(rates)
+    sigma = DOPPLER_SIGMA * np.sqrt(0.5 * (1.0 + 1.0 / lines[:, 2] ** 2))
+    A = np.column_stack((-lines, np.ones(len(rates)))) / sigma[:, None]
+    b = rates / sigma
+    use = np.ones(len(rates), dtype=bool)
+    while True:
+        normal = A[use].T @ A[use]
+        if np.linalg.cond(normal) > 1e12:
+            return None
+        covariance = np.linalg.inv(normal)
+        solution = covariance @ A[use].T @ b[use]
+        fit = b[use] - A[use] @ solution
+        freedom = int(np.sum(use)) - 4
+        consistent = (freedom < 1
+                      or fit @ fit <= chi2.ppf(1.0 - FALSE_ALARM, freedom))
+        if consistent or not exclude or freedom < 2:
+            break
+        leverage = np.einsum("ij,jk,ik->i", A[use], covariance, A[use])
+        score = np.abs(fit) / np.sqrt(np.maximum(1.0 - leverage, 1e-6))
+        use[np.flatnonzero(use)[np.argmax(score)]] = False
+    # As for positions: geometry alone, without the weights.
+    G = A[use] * sigma[use][:, None]
+    shape = np.linalg.inv(G.T @ G)
+    if sqrt(shape[0, 0] + shape[1, 1]) > MAX_HDOP:
+        return None
+    return {
+        "velocity_enu": solution[:3],
+        "covariance_enu": covariance[:3, :3],
+        "satellites": int(np.sum(use)),
+        "excluded": int(np.sum(~use)),
         "consistent": bool(consistent),
     }

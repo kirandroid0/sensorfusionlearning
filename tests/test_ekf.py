@@ -37,6 +37,7 @@ import stage08_9_frozen_settings as frozen_stage
 import stage08_10_hong_kong_data as hong_kong
 import stage08_11_hong_kong_test as frozen_test
 import stage08_12_hong_kong_causes as hong_kong_causes
+import stage08_13_doppler_velocity as doppler_stage
 import stage09_1_live_filter as live_stage
 
 
@@ -627,6 +628,36 @@ class GnssSolver(unittest.TestCase):
         self.assertEqual(fix["excluded"], 1)
         self.assertLess(np.linalg.norm(fix["position"] - self.TRUTH), 0.01)
 
+    def doppler(self, velocity):
+        """Doppler shifts seen by a receiver that moves east, north and up."""
+        step = gnss.enu_rotation(*gnss.geodetic(self.TRUTH)[:2]).T @ velocity
+        drift = 3.0  # m/s, from the receiver's own clock
+        shifts = {}
+        for name, (eph,) in self.ephemerides.items():
+            before, after = (
+                gnss.static_range(eph, self.TIME + dt, self.TRUTH + step * dt)[0]
+                for dt in (-0.1, 0.1))
+            rate = (after - before) / 0.2 + drift
+            shifts[name] = (-rate / gnss.L1_WAVELENGTH, 45.0)
+        return shifts
+
+    def test_recovers_known_velocity(self):
+        """Also with a position that is 100 m off, as in a city."""
+        velocity = np.array([12.0, -5.0, 0.3])
+        solved = gnss.solve_velocity(
+            self.TIME, self.doppler(velocity), self.ephemerides,
+            self.TRUTH + [60.0, -60.0, 50.0])
+        np.testing.assert_allclose(solved["velocity_enu"], velocity, atol=0.05)
+
+    def test_drops_wrong_doppler(self):
+        shifts = self.doppler(np.zeros(3))
+        name = next(iter(shifts))
+        shifts[name] = (shifts[name][0] + 50.0, 45.0)
+        solved = gnss.solve_velocity(
+            self.TIME, shifts, self.ephemerides, self.TRUTH)
+        self.assertEqual(solved["excluded"], 1)
+        self.assertLess(np.linalg.norm(solved["velocity_enu"]), 0.01)
+
 
 @unittest.skipUnless((real_data.DATA_DIR / "nagoya").exists(),
                      "PPC dataset not downloaded")
@@ -648,6 +679,15 @@ class RealData(unittest.TestCase):
         self.assertGreater(len(fixes) / epochs, 0.95)
         self.assertGreater(many.sum(), 100)
         self.assertLess(np.median(error[many]), 2.0)
+
+    def test_doppler_velocity(self):
+        """Doppler must separate standing from moving on a real drive."""
+        data = doppler_stage.solve_drive("nagoya/run3")
+        standing = data["true_speed"] < real_data.STOPPED_SPEED
+        moving = data["true_speed"] > doppler_stage.CLEARLY_MOVING
+        self.assertLess(np.nanmedian(data["error"][moving]), 0.3)
+        self.assertLess(np.nanpercentile(data["speed"][standing], 95), 0.1)
+        self.assertGreater(np.nanmin(data["speed"][moving]), 0.2)
 
     def test_gps_error_model(self):
         """More satellites mean less error; more exclusions mean more."""

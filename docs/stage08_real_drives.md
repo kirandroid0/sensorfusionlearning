@@ -275,3 +275,39 @@ verdict. Parts of the input are replaced by the truth, with all settings left fr
 
 A detector that copes with this vibration must be tested on new drives: these three have
 now been looked at.
+
+## 8.13 Speed and stops from Doppler
+
+The raw GPS files also hold the Doppler shift of each signal, which gives the car's velocity
+without comparing positions. Stage 8.13 measures how good it is. It uses the six drives in
+Japan only, and **no filter uses it yet**.
+
+| While moving | Doppler | From two GPS positions |
+| --- | --- | --- |
+| Typical speed error (median, by drive) | 0.05 to 0.10 m/s | 0.29 to 0.70 m/s |
+
+A second counts as a stop below 0.116 m/s. That limit covers 95% of the standing time on the
+first drive of each city. Share of the standing time found:
+
+| Drive | Doppler | IMU (Stage 8.4) | Either |
+| --- | --- | --- | --- |
+| Nagoya 1 (limit chosen here) | 99% | 91% | 100% |
+| Nagoya 2 | 100% | 90% | 100% |
+| Nagoya 3 | 100% | 89% | 100% |
+| Tokyo 1 (limit chosen here) | 82% | 94% | 99% |
+| Tokyo 2 | 89% | 73% | 95% |
+| Tokyo 3 | 93% | 80% | 98% |
+| **The four test drives** | **95%** | **83%** | **98%** |
+
+- **No false alarms:** Doppler never called a car standing that moved faster than 0.5 m/s, in
+  6,640 seconds of driving. At a slow crawl below that it sometimes does.
+- **Two different weak spots.** The IMU detector depends on the car's vibration, Doppler on
+  the view of the sky. On Tokyo 1 there is no velocity for 11% of the seconds.
+- **The errors hardly carry over** from one second to the next (rank correlation 0.05 to
+  0.18 while moving), unlike those of the positions (0.64 to 0.79). A Kalman filter assumes
+  that they do not.
+- **It can still be badly wrong.** While moving, 5% of the errors are above 0.7 to 2.3 m/s,
+  and the worst is 30 m/s. A filter would have to check each value.
+
+This does not show that it works on another car or receiver, or that it improves the filter.
+Both need a test on new drives.

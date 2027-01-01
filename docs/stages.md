@@ -30,6 +30,7 @@ Each stage is a folder in [stages/](../stages), and each row below is a script i
 | 8.10 | Read the Hong Kong data and check it against its reference |
 | 8.11 | The frozen test on Hong Kong, with verdicts by the rules |
 | 8.12 | Why the best set failed on Hong Kong, after the fact |
+| 8.13 | Speed and stops from Doppler, measured in Japan; not used by the filter |
 | 9.1 | Run the filter on live data: late GPS, gaps, and no given start |
 
 Stage 7.3 reads the datasets written by 7.2. The other 7.3.x scripts simulate
